@@ -1,0 +1,27 @@
+{
+  "routes": [
+    {
+      "summary": "Test Route - State Plane Coordinates",
+      "legs": [
+        {
+          "steps": [
+            {
+              "start_location": {
+                "lat": 1270000,
+                "lng": 223000
+              },
+              "end_location": {
+                "lat": 1270500,
+                "lng": 224000
+              },
+              "polyline": {
+                "points": ""
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+

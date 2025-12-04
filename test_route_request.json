@@ -1,0 +1,56 @@
+{
+  "routes": [
+    {
+      "summary": "Test Route - Seattle Downtown",
+      "legs": [
+        {
+          "steps": [
+            {
+              "start_location": {
+                "lat": 47.6062,
+                "lng": -122.3321
+              },
+              "end_location": {
+                "lat": 47.6101,
+                "lng": -122.3420
+              },
+              "polyline": {
+                "points": "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
+              },
+              "distance": {
+                "text": "1.2 km",
+                "value": 1200
+              },
+              "duration": {
+                "text": "5 mins",
+                "value": 300
+              }
+            },
+            {
+              "start_location": {
+                "lat": 47.6101,
+                "lng": -122.3420
+              },
+              "end_location": {
+                "lat": 47.6205,
+                "lng": -122.3493
+              },
+              "polyline": {
+                "points": "gfo~Fjdl~Uqql@xmr@txD"
+              },
+              "distance": {
+                "text": "1.5 km",
+                "value": 1500
+              },
+              "duration": {
+                "text": "7 mins",
+                "value": 420
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+
