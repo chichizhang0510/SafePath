@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS intersections (
 );
 
 -- Create street_segments table if not exists
+-- Intersection FKs are omitted here so street-segment ETL can load before intersection stubs exist;
+-- referential integrity is enforced in offline create_table.sql when loading full datasets.
 CREATE TABLE IF NOT EXISTS street_segments (
     unitid VARCHAR(50) PRIMARY KEY,
     onstreet VARCHAR(255),
@@ -104,12 +106,28 @@ CREATE TABLE IF NOT EXISTS street_segments (
     gis_mid_x DOUBLE,
     gis_mid_y DOUBLE,
     start_intkey VARCHAR(50),
-    end_intkey VARCHAR(50),
-    FOREIGN KEY (start_intkey) REFERENCES intersections(intkey)
-        ON UPDATE CASCADE ON DELETE SET NULL,
-    FOREIGN KEY (end_intkey) REFERENCES intersections(intkey)
-        ON UPDATE CASCADE ON DELETE SET NULL
+    end_intkey VARCHAR(50)
 );
+
+CREATE INDEX idx_street_segments_mid ON street_segments (gis_mid_x, gis_mid_y);
+
+-- Create street_segment_risk table if not exists (required for /route-risk)
+CREATE TABLE IF NOT EXISTS street_segment_risk (
+    unitid VARCHAR(50) PRIMARY KEY,
+    cluster_id INT NOT NULL,
+    risk_label VARCHAR(10) NOT NULL,
+    risk_score DOUBLE NOT NULL,
+    incident_density DOUBLE,
+    night_fraction DOUBLE,
+    last_90d_incidents INT,
+    model_version VARCHAR(20),
+    override_reason VARCHAR(255),
+    updated_at DATETIME NOT NULL,
+    FOREIGN KEY (unitid) REFERENCES street_segments(unitid)
+        ON UPDATE CASCADE ON DELETE CASCADE
+);
+
+CREATE INDEX idx_crime_reports_geo ON crime_reports (blurred_latitude, blurred_longitude);
 
 -- Create users table if not exists
 CREATE TABLE IF NOT EXISTS users (

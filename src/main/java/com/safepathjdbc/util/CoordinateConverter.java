@@ -1,61 +1,58 @@
 package com.safepathjdbc.util;
 
 /**
- * Convert between WGS84 (lat/lng) and Washington State Plane North (EPSG:2855)
- * 
- * This is a simplified linear approximation for Seattle area.
- * Calibrated using multiple known coordinate pairs.
- * 
- * For production with high precision requirements, use Proj4J library.
+ * Convert between WGS84 (lat/lng) and Washington State Plane North (EPSG:2855-like metres).
+ * <p>
+ * This is a calibrated linear approximation for the Seattle metro area.
+ * Accuracy degrades away from the reference point. Prefer Proj4J for high-precision work.
  */
-public class CoordinateConverter {
-    
-    // Reference point: Center of street_segments data
-    // Calculated from actual data in database
-    private static final double REF_LAT = 47.659217;      // Center latitude
-    private static final double REF_LNG = -122.300747;    // Center longitude
-    private static final double REF_STATE_PLANE_X = 1269864.0;  // Center X from data
-    private static final double REF_STATE_PLANE_Y = 229370.0;   // Center Y from data
-    
-    // Conversion factors for Washington State Plane North at Seattle latitude
-    // Based on Lambert Conformal Conic projection parameters
-    private static final double METERS_PER_DEGREE_LAT = 111320.0;  // ~111.32 km per degree latitude
-    private static final double METERS_PER_DEGREE_LNG = 76700.0;   // ~76.7 km per degree longitude
-    
-    /**
-     * Convert WGS84 latitude to State Plane Y coordinate
-     */
+public final class CoordinateConverter {
+
+    private static final double REF_LAT = 47.659217;
+    private static final double REF_LNG = -122.300747;
+    private static final double REF_STATE_PLANE_X = 1_269_864.0;
+    private static final double REF_STATE_PLANE_Y = 229_370.0;
+
+    private static final double METERS_PER_DEGREE_LAT = 111_320.0;
+    private static final double METERS_PER_DEGREE_LNG = 76_700.0;
+
+    private CoordinateConverter() {}
+
     public static double latToStatePlaneY(double lat) {
-        double deltaLat = lat - REF_LAT;
-        double deltaMeters = deltaLat * METERS_PER_DEGREE_LAT;
-        return REF_STATE_PLANE_Y + deltaMeters;
+        return REF_STATE_PLANE_Y + (lat - REF_LAT) * METERS_PER_DEGREE_LAT;
     }
-    
-    /**
-     * Convert WGS84 longitude to State Plane X coordinate
-     */
+
     public static double lngToStatePlaneX(double lng) {
-        double deltaLng = lng - REF_LNG;
-        double deltaMeters = deltaLng * METERS_PER_DEGREE_LNG;
-        return REF_STATE_PLANE_X + deltaMeters;
+        return REF_STATE_PLANE_X + (lng - REF_LNG) * METERS_PER_DEGREE_LNG;
     }
-    
-    /**
-     * Convert State Plane Y to WGS84 latitude
-     */
+
     public static double statePlaneYToLat(double statePlaneY) {
-        double deltaMeters = statePlaneY - REF_STATE_PLANE_Y;
-        double deltaLat = deltaMeters / METERS_PER_DEGREE_LAT;
-        return REF_LAT + deltaLat;
+        return REF_LAT + (statePlaneY - REF_STATE_PLANE_Y) / METERS_PER_DEGREE_LAT;
     }
-    
-    /**
-     * Convert State Plane X to WGS84 longitude
-     */
+
     public static double statePlaneXToLng(double statePlaneX) {
-        double deltaMeters = statePlaneX - REF_STATE_PLANE_X;
-        double deltaLng = deltaMeters / METERS_PER_DEGREE_LNG;
-        return REF_LNG + deltaLng;
+        return REF_LNG + (statePlaneX - REF_STATE_PLANE_X) / METERS_PER_DEGREE_LNG;
+    }
+
+    /** Convert a WGS84 bounding box to State Plane extents (minX, minY, maxX, maxY). */
+    public static double[] wgs84BBoxToStatePlane(double westLng, double southLat, double eastLng, double northLat) {
+        double x1 = lngToStatePlaneX(westLng);
+        double x2 = lngToStatePlaneX(eastLng);
+        double y1 = latToStatePlaneY(southLat);
+        double y2 = latToStatePlaneY(northLat);
+        return new double[] {
+            Math.min(x1, x2),
+            Math.min(y1, y2),
+            Math.max(x1, x2),
+            Math.max(y1, y2)
+        };
+    }
+
+    public static boolean isPlausibleWgs84(double lat, double lng) {
+        return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+    }
+
+    public static boolean isSeattleish(double lat, double lng) {
+        return lat >= 47.0 && lat <= 48.0 && lng >= -123.0 && lng <= -121.5;
     }
 }
-

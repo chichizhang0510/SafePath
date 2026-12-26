@@ -4,12 +4,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 从 Spring Boot 版本复制过来的 Polyline 解码工具，
- * 用于把 Google Directions 的 polyline 字符串解码成经纬度点。
+ * Decodes Google Encoded Polyline Algorithm Format into WGS84 points.
  */
-public class PolylineDecoder {
+public final class PolylineDecoder {
 
-    public static class LatLng {
+    public static final class LatLng {
         public final double lat;
         public final double lng;
 
@@ -19,21 +18,24 @@ public class PolylineDecoder {
         }
     }
 
+    private PolylineDecoder() {}
+
     /**
-     * 解码 Google polyline 字符串。
-     * 如果解码失败或字符串无效，返回空列表。
+     * Decode an encoded polyline. Returns an empty list for null/empty/corrupt input.
+     * Truncated encodings return points decoded so far (callers should fall back if empty).
      */
     public static List<LatLng> decode(String encodedPath) {
         List<LatLng> path = new ArrayList<>();
-        
+
         if (encodedPath == null || encodedPath.isEmpty()) {
             return path;
         }
-        
+
         try {
             int index = 0;
             int len = encodedPath.length();
-            int lat = 0, lng = 0;
+            int lat = 0;
+            int lng = 0;
 
             while (index < len) {
                 int result = 1;
@@ -41,7 +43,6 @@ public class PolylineDecoder {
                 int b;
                 do {
                     if (index >= len) {
-                        // Invalid encoded string - return what we have so far
                         return path;
                     }
                     b = encodedPath.charAt(index++) - 63 - 1;
@@ -54,7 +55,6 @@ public class PolylineDecoder {
                 shift = 0;
                 do {
                     if (index >= len) {
-                        // Invalid encoded string - return what we have so far
                         return path;
                     }
                     b = encodedPath.charAt(index++) - 63 - 1;
@@ -65,14 +65,33 @@ public class PolylineDecoder {
 
                 path.add(new LatLng(lat * 1e-5, lng * 1e-5));
             }
-        } catch (Exception e) {
-            // If any error occurs during decoding, return empty list
-            // The caller will fall back to using start/end locations
+        } catch (RuntimeException e) {
             return new ArrayList<>();
         }
-        
+
         return path;
     }
+
+    /**
+     * Downsample a path to at most {@code maxPoints}, always keeping first and last.
+     */
+    public static List<LatLng> sample(List<LatLng> points, int maxPoints) {
+        if (points == null || points.isEmpty() || maxPoints <= 0) {
+            return List.of();
+        }
+        if (points.size() <= maxPoints) {
+            return List.copyOf(points);
+        }
+        if (maxPoints == 1) {
+            return List.of(points.get(0));
+        }
+
+        List<LatLng> sampled = new ArrayList<>(maxPoints);
+        int lastIndex = points.size() - 1;
+        for (int i = 0; i < maxPoints; i++) {
+            int idx = (int) Math.round(i * (double) lastIndex / (maxPoints - 1));
+            sampled.add(points.get(idx));
+        }
+        return sampled;
+    }
 }
-
-

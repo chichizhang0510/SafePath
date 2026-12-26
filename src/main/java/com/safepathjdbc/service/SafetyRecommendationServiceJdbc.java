@@ -3,30 +3,50 @@ package com.safepathjdbc.service;
 import com.safepathjdbc.dao.StreetSegmentRiskDao;
 import com.safepathjdbc.dto.StreetSegmentRiskDto;
 import com.safepathjdbc.model.StreetSegmentRisk;
+import com.safepathjdbc.util.CoordinateConverter;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * JDBC implementation of safety recommendation service for street segments.
+ * Street-segment safety lookups. Bounding boxes are WGS84.
  */
 public class SafetyRecommendationServiceJdbc {
 
-    private final StreetSegmentRiskDao dao = new StreetSegmentRiskDao();
+    private final StreetSegmentRiskDao dao;
+
+    public SafetyRecommendationServiceJdbc() {
+        this(new StreetSegmentRiskDao());
+    }
+
+    public SafetyRecommendationServiceJdbc(StreetSegmentRiskDao dao) {
+        this.dao = dao;
+    }
 
     public StreetSegmentRiskDto getRiskBySegment(String unitid) throws SQLException {
-        if (unitid == null || unitid.isBlank()) return null;
-        StreetSegmentRisk risk = dao.findByUnitidWithStreet(unitid);
+        if (unitid == null || unitid.isBlank()) {
+            return null;
+        }
+        StreetSegmentRisk risk = dao.findByUnitidWithStreet(unitid.trim());
         return risk == null ? null : toDto(risk);
     }
 
-    public List<StreetSegmentRiskDto> getRisksByBoundingBox(double west, double south, double east, double north) throws SQLException {
+    public List<StreetSegmentRiskDto> getRisksByBoundingBox(double west, double south, double east, double north)
+        throws SQLException {
         if (east < west || north < south) {
-            throw new IllegalArgumentException("Invalid bounding box");
+            throw new IllegalArgumentException("Invalid bounding box: east < west or north < south");
         }
+        if (!CoordinateConverter.isPlausibleWgs84(south, west) || !CoordinateConverter.isPlausibleWgs84(north, east)) {
+            throw new IllegalArgumentException("Bounding box coordinates must be WGS84 lat/lng");
+        }
+        // Guard against callers accidentally passing State Plane metres
+        if (Math.abs(west) > 180 || Math.abs(east) > 180 || Math.abs(south) > 90 || Math.abs(north) > 90) {
+            throw new IllegalArgumentException("Bounding box looks like projected metres; pass WGS84 degrees");
+        }
+
         List<StreetSegmentRisk> list = dao.findWithinBounds(west, south, east, north);
-        List<StreetSegmentRiskDto> out = new ArrayList<>();
+        List<StreetSegmentRiskDto> out = new ArrayList<>(list.size());
         for (StreetSegmentRisk r : list) {
             out.add(toDto(r));
         }
@@ -50,5 +70,3 @@ public class SafetyRecommendationServiceJdbc {
         return dto;
     }
 }
-
-

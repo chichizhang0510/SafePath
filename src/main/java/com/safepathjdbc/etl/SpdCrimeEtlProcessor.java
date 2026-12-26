@@ -3,9 +3,12 @@ package com.safepathjdbc.etl;
 import com.opencsv.CSVReader;
 import com.opencsv.CSVReaderBuilder;
 import com.safepathjdbc.util.ConnectionManager;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -20,6 +23,8 @@ import java.util.Set;
 
 public class SpdCrimeEtlProcessor implements EtlProcessor {
 
+    private static final Logger log = LoggerFactory.getLogger(SpdCrimeEtlProcessor.class);
+
     @Override
     public EtlResult process(InputStream inputStream, int sourceId) throws Exception {
         int totalRows = 0;
@@ -28,44 +33,44 @@ public class SpdCrimeEtlProcessor implements EtlProcessor {
         int newOffenseTypes = 0;
         int invalidRows = 0;
 
-        // Cache existing offense types to minimize DB lookups
         Set<String> existingOffenseTypes = new HashSet<>();
-        try (Connection conn = ConnectionManager.getConnection();
-             Statement stmt = conn.createStatement();
+        Set<String> reportsQueuedThisBatch = new HashSet<>();
+
+        try (Connection lookup = ConnectionManager.getConnection();
+             Statement stmt = lookup.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT offense_code FROM offense_types")) {
             while (rs.next()) {
                 existingOffenseTypes.add(rs.getString(1));
             }
         }
 
-        try (CSVReader csvReader = new CSVReaderBuilder(new InputStreamReader(inputStream)).withSkipLines(1).build()) {
-            String[] nextRecord;
-            
-            String insertReportSql = "INSERT IGNORE INTO crime_reports (report_number, report_datetime, precinct, sector, beat, mcpp_neighborhood, blurred_address, blurred_latitude, blurred_longitude, etl_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-            String insertOffenseTypeSql = "INSERT IGNORE INTO offense_types (offense_code, offense_name, offense_parent_group, group_a_b, crime_against_category) VALUES (?, ?, ?, ?, ?)";
-            String insertReportOffenseSql = "INSERT IGNORE INTO report_offenses (report_number, offense_code, offense_date, offense_start_time, offense_end_time, etl_id) VALUES (?, ?, ?, ?, ?, ?)";
+        try (CSVReader csvReader = new CSVReaderBuilder(
+            new InputStreamReader(inputStream, StandardCharsets.UTF_8)).withSkipLines(1).build();
+             Connection conn = ConnectionManager.getConnection();
+             PreparedStatement psReport = conn.prepareStatement(
+                 "INSERT IGNORE INTO crime_reports (report_number, report_datetime, precinct, sector, beat, " +
+                     "mcpp_neighborhood, blurred_address, blurred_latitude, blurred_longitude, etl_id) " +
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+             PreparedStatement psOffenseType = conn.prepareStatement(
+                 "INSERT IGNORE INTO offense_types (offense_code, offense_name, offense_parent_group, " +
+                     "group_a_b, crime_against_category) VALUES (?, ?, ?, ?, ?)");
+             PreparedStatement psReportOffense = conn.prepareStatement(
+                 "INSERT IGNORE INTO report_offenses (report_number, offense_code, offense_date, " +
+                     "offense_start_time, offense_end_time, etl_id) VALUES (?, ?, ?, ?, ?, ?)")) {
 
-            try (Connection conn = ConnectionManager.getConnection();
-                 PreparedStatement psReport = conn.prepareStatement(insertReportSql);
-                 PreparedStatement psOffenseType = conn.prepareStatement(insertOffenseTypeSql);
-                 PreparedStatement psReportOffense = conn.prepareStatement(insertReportOffenseSql)) {
-                
-                conn.setAutoCommit(false);
-                
-                int batchSize = 0;
-                
+            conn.setAutoCommit(false);
+            int batchSize = 0;
+
+            try {
+                String[] nextRecord;
                 while ((nextRecord = csvReader.readNext()) != null) {
                     totalRows++;
-                    
-                    // Expected columns based on SPD Data:
-                    // Report Number, Offense ID, Offense Start DateTime, Offense End DateTime, Report DateTime, Group A B, Crime Against Category, Offense Parent Group, Offense, Offense Code, Precinct, Sector, Beat, MCPP, 100 Block Address, Longitude, Latitude
                     if (nextRecord.length < 17) {
                         invalidRows++;
                         continue;
                     }
 
                     String reportNumber = nextRecord[0];
-                    // String offenseId = nextRecord[1]; // Not used as PK in our schema
                     String startDtStr = nextRecord[2];
                     String endDtStr = nextRecord[3];
                     String reportDtStr = nextRecord[4];
@@ -82,12 +87,12 @@ public class SpdCrimeEtlProcessor implements EtlProcessor {
                     String lonStr = nextRecord[15];
                     String latStr = nextRecord[16];
 
-                    if (reportNumber == null || reportNumber.isEmpty() || offenseCode == null || offenseCode.isEmpty()) {
+                    if (reportNumber == null || reportNumber.isBlank()
+                        || offenseCode == null || offenseCode.isBlank()) {
                         invalidRows++;
                         continue;
                     }
 
-                    // 1. Handle Offense Type
                     if (!existingOffenseTypes.contains(offenseCode)) {
                         psOffenseType.setString(1, offenseCode);
                         psOffenseType.setString(2, offenseName);
@@ -99,87 +104,117 @@ public class SpdCrimeEtlProcessor implements EtlProcessor {
                         newOffenseTypes++;
                     }
 
-                    // 2. Handle Crime Report
                     LocalDateTime reportTime = parseDate(reportDtStr);
-                    Double lat = parseDouble(latStr);
-                    Double lon = parseDouble(lonStr);
 
-                    psReport.setString(1, reportNumber);
-                    psReport.setTimestamp(2, reportTime != null ? Timestamp.valueOf(reportTime) : null);
-                    psReport.setString(3, precinct);
-                    psReport.setString(4, sector);
-                    psReport.setString(5, beat);
-                    psReport.setString(6, mcpp);
-                    psReport.setString(7, address);
-                    if (lat != null) psReport.setDouble(8, lat); else psReport.setNull(8, java.sql.Types.DOUBLE);
-                    if (lon != null) psReport.setDouble(9, lon); else psReport.setNull(9, java.sql.Types.DOUBLE);
-                    psReport.setNull(10, java.sql.Types.INTEGER); // etl_id placeholder, will be updated later or passed in? 
-                    // Actually, EtlProcessor interface passes sourceId, but we might want etlId. 
-                    // For now, let's assume etl_id is not strictly required on every row or we need to change interface.
-                    // Let's use a placeholder 0 or null for now as the interface doesn't provide etlId.
-                    // Wait, the design says "Update ETL_Run table".
-                    
-                    psReport.addBatch();
+                    if (reportsQueuedThisBatch.add(reportNumber)) {
+                        Double lat = parseDouble(latStr);
+                        Double lon = parseDouble(lonStr);
+                        psReport.setString(1, reportNumber);
+                        psReport.setTimestamp(2, reportTime != null ? Timestamp.valueOf(reportTime) : null);
+                        psReport.setString(3, precinct);
+                        psReport.setString(4, sector);
+                        psReport.setString(5, beat);
+                        psReport.setString(6, mcpp);
+                        psReport.setString(7, address);
+                        if (lat != null) {
+                            psReport.setDouble(8, lat);
+                        } else {
+                            psReport.setNull(8, java.sql.Types.DOUBLE);
+                        }
+                        if (lon != null) {
+                            psReport.setDouble(9, lon);
+                        } else {
+                            psReport.setNull(9, java.sql.Types.DOUBLE);
+                        }
+                        psReport.setNull(10, java.sql.Types.INTEGER);
+                        psReport.addBatch();
+                    }
 
-                    // 3. Handle Report Offense
                     LocalDateTime startTime = parseDate(startDtStr);
                     LocalDateTime endTime = parseDate(endDtStr);
-
                     psReportOffense.setString(1, reportNumber);
                     psReportOffense.setString(2, offenseCode);
-                    psReportOffense.setTimestamp(3, startTime != null ? Timestamp.valueOf(startTime) : (reportTime != null ? Timestamp.valueOf(reportTime) : Timestamp.valueOf(LocalDateTime.now())));
+                    Timestamp offenseDate = startTime != null
+                        ? Timestamp.valueOf(startTime)
+                        : (reportTime != null ? Timestamp.valueOf(reportTime) : Timestamp.valueOf(LocalDateTime.now()));
+                    psReportOffense.setTimestamp(3, offenseDate);
                     psReportOffense.setTimestamp(4, startTime != null ? Timestamp.valueOf(startTime) : null);
                     psReportOffense.setTimestamp(5, endTime != null ? Timestamp.valueOf(endTime) : null);
-                    psReportOffense.setNull(6, java.sql.Types.INTEGER); // etl_id placeholder
-
+                    psReportOffense.setNull(6, java.sql.Types.INTEGER);
                     psReportOffense.addBatch();
-                    
-                    batchSize++;
 
+                    batchSize++;
                     if (batchSize % 1000 == 0) {
-                        psOffenseType.executeBatch();
-                        int[] reportResults = psReport.executeBatch();
-                        for (int r : reportResults) if (r > 0 || r == -2) insertedReports++;
-                        
-                        int[] offenseResults = psReportOffense.executeBatch();
-                        for (int r : offenseResults) if (r > 0 || r == -2) insertedOffenses++;
-                        
-                        conn.commit();
+                        int[] counts = flush(conn, psOffenseType, psReport, psReportOffense);
+                        insertedReports += counts[0];
+                        insertedOffenses += counts[1];
+                        reportsQueuedThisBatch.clear();
                         batchSize = 0;
                     }
                 }
 
                 if (batchSize > 0) {
-                    psOffenseType.executeBatch();
-                    int[] reportResults = psReport.executeBatch();
-                    for (int r : reportResults) if (r > 0 || r == -2) insertedReports++;
-                    
-                    int[] offenseResults = psReportOffense.executeBatch();
-                    for (int r : offenseResults) if (r > 0 || r == -2) insertedOffenses++;
-                    
-                    conn.commit();
+                    int[] counts = flush(conn, psOffenseType, psReport, psReportOffense);
+                    insertedReports += counts[0];
+                    insertedOffenses += counts[1];
                 }
+            } catch (Exception e) {
+                conn.rollback();
+                log.error("SPD crime ETL failed; rolled back", e);
+                throw e;
+            } finally {
+                conn.setAutoCommit(true);
             }
         }
 
-        return new SpdCrimeEtlResult(totalRows, insertedReports + insertedOffenses, invalidRows, insertedReports, insertedOffenses, newOffenseTypes);
+        return new SpdCrimeEtlResult(
+            totalRows,
+            insertedReports + insertedOffenses,
+            invalidRows,
+            insertedReports,
+            insertedOffenses,
+            newOffenseTypes);
+    }
+
+    private static int[] flush(Connection conn,
+                               PreparedStatement psOffenseType,
+                               PreparedStatement psReport,
+                               PreparedStatement psReportOffense) throws Exception {
+        psOffenseType.executeBatch();
+        int insertedReports = 0;
+        int insertedOffenses = 0;
+        for (int r : psReport.executeBatch()) {
+            if (r > 0) {
+                insertedReports++;
+            }
+        }
+        for (int r : psReportOffense.executeBatch()) {
+            if (r > 0 || r == Statement.SUCCESS_NO_INFO) {
+                insertedOffenses++;
+            }
+        }
+        conn.commit();
+        return new int[] {insertedReports, insertedOffenses};
     }
 
     private LocalDateTime parseDate(String dateStr) {
-        if (dateStr == null || dateStr.trim().isEmpty()) return null;
+        if (dateStr == null || dateStr.trim().isEmpty()) {
+            return null;
+        }
         try {
-            // SPD Data format: "MM/dd/yyyy hh:mm:ss a"
-            DateTimeFormatter formatter = DateTimeFormatter.ofPattern("MM/dd/yyyy hh:mm:ss a", Locale.US);
-            return LocalDateTime.parse(dateStr, formatter);
+            return LocalDateTime.parse(dateStr.trim(),
+                DateTimeFormatter.ofPattern("MM/dd/yyyy hh:mm:ss a", Locale.US));
         } catch (DateTimeParseException e) {
             return null;
         }
     }
 
     private Double parseDouble(String str) {
-        if (str == null || str.trim().isEmpty()) return null;
+        if (str == null || str.trim().isEmpty()) {
+            return null;
+        }
         try {
-            return Double.parseDouble(str);
+            return Double.parseDouble(str.trim());
         } catch (Exception e) {
             return null;
         }

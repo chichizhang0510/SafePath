@@ -1,477 +1,113 @@
-# 🛡️ SafePath - Intelligent Safe Route Planning System
+# SafePath
 
-![SafePath Banner](https://img.shields.io/badge/SafePath-Route%20Safety%20Intelligence-8b9cff?style=for-the-badge)
-![Java](https://img.shields.io/badge/Java-21-orange?style=flat-square)
-![Maven](https://img.shields.io/badge/Maven-3.x-red?style=flat-square)
-![Database](https://img.shields.io/badge/Database-MySQL-blue?style=flat-square)
-![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
+SafePath scores candidate travel routes against historical Seattle crime and street-segment risk data so users can compare safer alternatives.
 
-## 📋 Table of Contents
+## Stack
 
-- [Mission & Vision](#mission--vision)
-- [Core Features](#core-features)
-- [Technology Stack](#technology-stack)
-- [Project Structure](#project-structure)
-- [Getting Started](#getting-started)
-- [API Documentation](#api-documentation)
-- [Contributing](#contributing)
+| Layer | Choice |
+|-------|--------|
+| Language | Java 21 |
+| Web | Jakarta Servlet 6 / JSP, Jetty 11 (`jetty-maven-plugin`) |
+| Build | Maven 3.8+ |
+| Runtime DB | MySQL 8 |
+| Tests | JUnit 5 + Mockito + H2 (MySQL compatibility mode) |
+| Risk model job | Python script (`data-process-insert/segment_risk_clustering.py`) |
 
----
+## Architecture
 
-## 🎯 Mission & Vision
+```mermaid
+flowchart TB
+  UI[Browser map.js / index.jsp]
+  API[Servlets + AdminApiKeyFilter]
+  SVC[Services: RouteRisk / Safety / User / RiskUpdate]
+  DAO[JDBC DAOs + HikariCP]
+  DB[(MySQL)]
+  PY[Python segment risk clustering]
 
-**SafePath** is an intelligent route planning system designed to enhance personal safety in urban environments. By analyzing historical crime data and real-time 911 incident reports in Seattle, SafePath provides users with **risk-scored route recommendations** to help them make informed decisions about their travel paths.
-
-### 🌟 Core Objectives
-
-- **Safety First**: Prioritize user safety by identifying and avoiding high-risk areas
-- **Data-Driven**: Leverage real crime data and 911 reports for accurate risk assessment
-- **User-Friendly**: Provide intuitive visualizations and easy-to-understand safety metrics
-- **Real-Time Updates**: Support continuous data updates through ETL pipelines
-
----
-
-## 🚀 Core Features
-
-### 1. 🗺️ Interactive Risk-Based Route Planning
-
-- **Multi-Route Comparison**: Get up to 3 alternative routes with individual risk scores
-- **Visual Risk Indicators**: Color-coded routes (teal for safe, purple-blue for moderate, purple-red for high risk)
-- **Smart Sorting**: Routes automatically sorted by safety (lowest risk first)
-- **Auto-Zoom**: Map automatically adjusts to display full route from origin to destination
-
-### 2. 📊 Crime Data Visualization
-
-- **Interactive Crime Map**: Real-time display of crime incidents within selected radius
-- **Filterable Data**:
-  - Distance: 500m to 30km radius
-  - Time Range: Last 24 hours to 180 days
-- **Detailed Crime Cards**: View crime type, severity, location, and timestamp
-- **Dynamic Updates**: Crime markers update automatically when filters change
-
-### 3. 📈 Risk Scoring System
-
-- **Street Segment Risk Analysis**: Granular risk scores for individual road segments
-- **Route-Level Aggregation**: Comprehensive risk assessment for entire routes
-- **High-Risk Alerts**: Identify and highlight dangerous segments within routes
-- **Risk Badges**: Clear visual indicators (Safe, Low, Medium, High)
-
-### 4. 📤 ETL Data Upload
-
-- **Historical Crime Data**: Upload SPD (Seattle Police Department) crime CSV files
-- **Real-Time 911 Data**: Upload Seattle fire department 911 incident CSV files
-- **Progress Tracking**: Loading animations and detailed upload statistics
-- **User-Friendly Interface**: Drag-and-drop file upload with result visualization
-
-### 5. 🎨 Modern UI/UX
-
-- **Purple-Blue Theme**: Consistent, professional color scheme
-- **Glassmorphism Effects**: Transparent, blurred backgrounds for modern aesthetics
-- **Smooth Animations**: Micro-interactions for enhanced user experience
-- **Responsive Design**: Optimized for various screen sizes
-
----
-
-## 🛠 Technology Stack
-
-### Backend
-
-- **Language**: Java 21
-- **Web Framework**: Jakarta Servlet 6.0 / JSP
-- **Server**: Jetty 12.0.x
-- **Database**: H2 Database (embedded)
-- **Build Tool**: Maven 3.x
-- **Data Processing**: Custom ETL processors with CSV parsing
-
-### Frontend
-
-- **UI Framework**: Vanilla JavaScript (ES6 Modules)
-- **Mapping**: Google Maps JavaScript API
-- **Styling**: Custom CSS3 with modern effects
-  - Gradients & Glassmorphism
-  - 3D Transforms & Animations
-  - Flexbox Layouts
-
-### Database Schema
-
-- **CrimeReport**: Historical crime incidents with geospatial coordinates
-- **RealTimeFireReport**: Real-time 911 fire/emergency incidents
-- **StreetSegmentRisk**: Pre-calculated risk scores for road segments
-- **AppUser**: User account management
-- **UserAlert**: User-configured safety alerts
-
----
-
-## 📁 Project Structure
-
-```
-safepath-jdbc/
-├── src/
-│   ├── main/
-│   │   ├── java/com/safepathjdbc/
-│   │   │   ├── dao/                    # Data Access Objects
-│   │   │   │   ├── AppUserDao.java
-│   │   │   │   ├── CrimeReportDao.java
-│   │   │   │   └── StreetSegmentRiskDao.java
-│   │   │   ├── dto/                    # Data Transfer Objects
-│   │   │   │   ├── RouteRiskResponse.java
-│   │   │   │   └── GoogleRouteRequest.java
-│   │   │   ├── etl/                    # ETL Processors
-│   │   │   │   ├── RealTimeEtlProcessor.java
-│   │   │   │   └── SpdCrimeEtlProcessor.java
-│   │   │   ├── model/                  # Domain Models
-│   │   │   │   ├── CrimeReport.java
-│   │   │   │   └── StreetSegmentRisk.java
-│   │   │   ├── service/                # Business Logic
-│   │   │   │   ├── RouteRiskServiceJdbc.java
-│   │   │   │   └── RiskScoreUpdateServiceJdbc.java
-│   │   │   ├── servlet/                # HTTP Servlets
-│   │   │   │   ├── CrimeReportServlet.java
-│   │   │   │   ├── RouteRiskServlet.java
-│   │   │   │   └── EtlServlet.java
-│   │   │   └── util/                   # Utilities
-│   │   │       ├── ConnectionManager.java
-│   │   │       ├── CoordinateConverter.java
-│   │   │       └── PolylineDecoder.java
-│   │   ├── resources/
-│   │   │   ├── application.properties  # Database config
-│   │   │   └── init_schema_if_not_exists.sql
-│   │   └── webapp/
-│   │       ├── index.jsp               # Main HTML page
-│   │       ├── style.css               # Global styles
-│   │       ├── js/
-│   │       │   ├── map.js             # Map & routing logic
-│   │       │   ├── crime.js           # Crime data handling
-│   │       │   └── etl.js             # ETL upload UI
-│   │       └── WEB-INF/
-│   │           └── web.xml            # Servlet mappings
-│   └── test/                           # Unit tests
-├── database/                           # H2 database files
-│   └── safepathdb.mv.db
-├── database-manipulation/              # SQL scripts
-│   ├── create_table.sql
-│   └── init_schema_if_not_exists.sql
-├── data-process-insert/               # Python ETL scripts
-│   ├── etl_spd_crime.py
-│   └── etl_realtime.py
-├── pom.xml                            # Maven configuration
-├── run.sh                             # Quick start script
-├── FRONTEND_API_GUIDE.md             # Frontend API documentation
-├── ROUTE_RISK_API.md                 # Risk scoring API docs
-└── README.md                          # This file
+  UI -->|Directions JSON| API
+  API --> SVC
+  SVC --> DAO
+  DAO --> DB
+  API -->|POST /api/admin/risk-score| SVC
+  SVC -->|ProcessBuilder| PY
+  PY --> DB
 ```
 
----
+**Layering**
 
-## 🚀 Getting Started
+- `api` / `servlet` — HTTP only (JSON helpers, admin API-key filter)
+- `service` — scoring, user password hashing, job orchestration
+- `dao` — SQL + CRS conversion at the repository boundary
+- `config` — `AppConfig` + HikariCP `DataSourceProvider`
+- `etl` — CSV ingest with batched transactions and rollback
 
-### Prerequisites
+## Design trade-offs
 
-Before running SafePath, ensure you have the following installed:
+1. **Approximate CRS** — Street midpoints are stored in Washington State Plane metres. The Java path uses a Seattle-calibrated linear converter (`CoordinateConverter`). Good enough for nearest-segment demos; Proj4J is the follow-up for production precision.
+2. **Nearest-segment scoring** — Each sampled polyline point looks up the closest `street_segment_risk` row. Coverage (matched / sampled) is returned; unmatched geography is `UNKNOWN` with a **null** score, never coerced to `0.0`.
+3. **Python risk job** — Clustering stays outside the JVM for model flexibility; the admin API gates execution and refuses concurrent runs.
+4. **Admin API key** — Shared secret protects `/api/admin/*` and `/etl/*`. Suitable for a single-operator deploy; replace with real auth for multi-tenant use.
+5. **Connection pooling** — HikariCP replaces per-call `DriverManager` connections. Route scoring still samples points (configurable cap) to bound query count.
 
-- **Java 21** (OpenJDK recommended)
+See [ARCHITECTURE_AUDIT.md](./ARCHITECTURE_AUDIT.md) for the full P0/P1/P2 review and remediation notes.
 
-  ```bash
-  # macOS (using Homebrew)
-  brew install openjdk@21
+## Prerequisites
 
-  # Verify installation
-  java -version
-  ```
+- JDK 21+
+- Maven 3.8+
+- MySQL 8 with a `SafePath` database (schema auto-creates core tables on first start)
+- Optional: Python 3 + deps for the segment risk job
 
-- **Maven 3.x**
+## Configuration
 
-  ```bash
-  # macOS (using Homebrew)
-  brew install maven
+`src/main/resources/application.properties` (override with env vars):
 
-  # Verify installation
-  mvn -version
-  ```
+| Property / Env | Purpose |
+|----------------|---------|
+| `jdbc.url` / `JDBC_URL` | JDBC URL |
+| `jdbc.username` / `JDBC_USERNAME` | DB user |
+| `jdbc.password` / `JDBC_PASSWORD` | DB password |
+| `safepath.admin.api-key` / `SAFEPATH_ADMIN_API_KEY` | Required for admin/ETL in `production` profile |
+| `safepath.profile` / `SAFEPATH_PROFILE` | `local` (default) or `production` |
+| `safepath.risk.update-on-startup` | Default `false` — do not run Python ETL on every boot |
+| `safepath.route.max-samples-per-step` | Polyline sample cap (default 32) |
 
-### Quick Start (Recommended)
+Set the Google Maps browser key in `src/main/webapp/index.jsp` (`YOUR_API_KEY`).
 
-The fastest way to run SafePath is using the provided shell script:
+## Run
 
 ```bash
-# Make script executable (first time only)
+# Configure DB credentials first, then:
 chmod +x run.sh
-
-# Run the application
 ./run.sh
-```
-
-The script will:
-
-1. ✅ Verify Java 21 installation
-2. ✅ Check Maven availability
-3. ✅ Start Jetty server on port **9090**
-4. ✅ Initialize database schema automatically
-
-### Manual Start
-
-If you prefer to run manually:
-
-```bash
-# 1. Set Java Home (macOS example)
-export JAVA_HOME=/opt/homebrew/Cellar/openjdk@21/21.0.7/libexec/openjdk.jdk/Contents/Home
-
-# 2. Clean and build
-mvn clean package
-
-# 3. Run Jetty server
+# or
 mvn jetty:run
 ```
 
-### Accessing the Application
+App: http://localhost:9090
 
-Once the server starts successfully, open your browser and navigate to:
+Admin / ETL calls need header `X-API-Key: <safepath.admin.api-key>` when a key is configured.
 
-- **Main Application**: [http://localhost:9090](http://localhost:9090)
-- **Crime API**: [http://localhost:9090/crime-report?action=list](http://localhost:9090/crime-report?action=list)
-- **Route Risk API**: [http://localhost:9090/route-risk](http://localhost:9090/route-risk)
-
-**To stop the server**: Press `Ctrl+C` in the terminal
-
----
-
-## 🔧 Configuration
-
-### Database Configuration
-
-Database settings are located in `src/main/resources/application.properties`:
-
-```properties
-# H2 Database Configuration
-db.url=jdbc:h2:./database/safepathdb;AUTO_SERVER=TRUE
-db.username=admin
-db.password=admin123
-
-# Connection Pool Settings
-db.pool.maxConnections=10
-db.pool.connectionTimeout=30000
-```
-
-### Google Maps API Key
-
-Update the API key in `src/main/webapp/index.jsp`:
-
-```jsp
-<script src="https://maps.googleapis.com/maps/api/js?key=YOUR_API_KEY&libraries=places"></script>
-```
-
----
-
-## 📖 API Documentation
-
-### REST Endpoints
-
-#### 1. Crime Report API
-
-- **GET** `/crime-report?action=list` - List all crime reports
-- **GET** `/crime-report?action=filter&lat={lat}&lon={lon}&radius={radius}` - Filter crimes by location
-- **GET** `/crime-report?action=types` - Get crime type categories
-- **POST** `/crime-report` - Create new crime report
-
-#### 2. Route Risk Scoring API
-
-- **POST** `/route-risk` - Calculate risk scores for routes
-  ```json
-  {
-    "routes": [
-      {
-        "summary": "I-5 N",
-        "legs": [
-          {
-            "steps": [
-              {
-                "instructions": "Head north on 5th Ave",
-                "start_location": { "lat": 47.6062, "lng": -122.3321 },
-                "end_location": { "lat": 47.6205, "lng": -122.3493 }
-              }
-            ]
-          }
-        ]
-      }
-    ]
-  }
-  ```
-
-#### 3. ETL Upload API
-
-- **POST** `/etl/spd-crime` - Upload SPD historical crime data (CSV)
-- **POST** `/etl/realtime-911` - Upload real-time 911 incident data (CSV)
-
-For detailed API documentation, see:
-
-- [FRONTEND_API_GUIDE.md](./FRONTEND_API_GUIDE.md)
-- [ROUTE_RISK_API.md](./ROUTE_RISK_API.md)
-
----
-
-## 💻 Development
-
-### Building the Project
+## Test
 
 ```bash
-# Clean and compile
-mvn clean compile
-
-# Run tests
-mvn test
-
-# Package as WAR
-mvn package
+mvn -B test
 ```
 
-### Database Management
+CI runs the same command on every push/PR (`.github/workflows/ci.yml`).
 
-```bash
-# Initialize/reset database schema
-# SQL scripts are in database-manipulation/
-# Schema auto-initializes on first startup
-```
+## Key APIs
 
-### Adding New Dependencies
+| Method | Path | Notes |
+|--------|------|-------|
+| POST | `/route-risk` | Score Google Directions routes |
+| GET | `/api/safety/segments?west&south&east&north` | WGS84 bbox |
+| GET | `/crime-report?action=filter&lat&lon&radius=...` | Crime filter for the map |
+| POST | `/etl/spd-crime` | CSV upload (admin key) |
+| POST | `/api/admin/risk-score/update` | Trigger Python risk job (admin key) |
 
-Edit `pom.xml` and run:
+Detailed request shapes: [ROUTE_RISK_API.md](./ROUTE_RISK_API.md‎) (if present in tree).
 
-```bash
-mvn clean install
-```
+## License
 
----
-
-## 📊 Data Schema
-
-### CrimeReport Table
-
-| Column         | Type         | Description                 |
-| -------------- | ------------ | --------------------------- |
-| reportNumber   | VARCHAR(50)  | Unique crime report ID (PK) |
-| latitude       | DOUBLE       | Crime location latitude     |
-| longitude      | DOUBLE       | Crime location longitude    |
-| offenseTypes   | VARCHAR(500) | Crime type categories       |
-| reportDateTime | TIMESTAMP    | When crime occurred         |
-| crimeType      | VARCHAR(100) | Primary crime category      |
-
-### StreetSegmentRisk Table
-
-| Column            | Type   | Description                  |
-| ----------------- | ------ | ---------------------------- |
-| segmentId         | INT    | Unique segment ID (PK)       |
-| startLat/startLon | DOUBLE | Segment start coordinates    |
-| endLat/endLon     | DOUBLE | Segment end coordinates      |
-| riskScore         | DOUBLE | Calculated risk score (0-10) |
-| crimeCount        | INT    | Number of crimes in segment  |
-
----
-
-## 🎨 UI Features
-
-### Design Principles
-
-- **Purple-Blue Theme**: Consistent brand identity
-- **Safety-First UX**: Clear visual hierarchy for risk levels
-- **Modern Aesthetics**: Glassmorphism, gradients, and smooth animations
-- **Accessibility**: High contrast, readable fonts, clear labels
-
-### Interactive Elements
-
-- **Floating ETL Button**: 3D button with hover effects
-- **Modal Dialogs**: Transparent backdrop with blur effects
-- **Input Fields**: Subtle shadows and focus states
-- **Route Cards**: Expandable with risk details and navigation steps
-
----
-
-## 🔒 Security Considerations
-
-- **Input Validation**: All user inputs are sanitized
-- **SQL Injection Prevention**: Parameterized queries throughout
-- **XSS Protection**: Proper escaping of user-generated content
-- **CORS Configuration**: Controlled cross-origin access
-
----
-
-## 🧪 Testing
-
-### Manual Testing
-
-1. Start the application
-2. Open browser to `http://localhost:9090`
-3. Test route planning:
-   - Enter origin location in top search bar
-   - Enter destination in sidebar input
-   - Verify routes appear with risk scores
-4. Test crime filters:
-   - Change distance and time filters
-   - Verify crime markers update on map
-5. Test ETL upload:
-   - Click floating `+` button
-   - Select data type
-   - Upload CSV file
-   - Verify success statistics
-
----
-
-## 📝 Data Sources
-
-- **SPD Crime Data**: Seattle Police Department historical crime reports
-- **Real-Time 911**: Seattle Fire Department emergency call data
-- **Street Segments**: Road network data with geospatial coordinates
-
----
-
-## 🤝 Contributing
-
-Contributions are welcome! Please follow these steps:
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
-
----
-
-## 📜 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
----
-
-## 👥 Authors
-
-- **SafePath Team** - _Initial work_ - CS5200 Database Management Project
-
----
-
-## 🙏 Acknowledgments
-
-- Seattle Police Department for crime data
-- Seattle Fire Department for 911 incident data
-- Google Maps Platform for mapping services
-- Northeastern University CS5200 course staff
-
----
-
-## 📞 Support
-
-For issues, questions, or suggestions:
-
-- Open an issue on GitHub
-- Contact the development team
-
----
-
-## 🗺️ Roadmap
-
-### Version 2.0 (Planned)
-
-- [ ] User authentication and personalized routes
-- [ ] Mobile application (iOS/Android)
-- [ ] Machine learning-based risk prediction
-- [ ] Multi-city support beyond Seattle
-- [ ] Social features (share routes, safety tips)
-- [ ] Real-time incident notifications
+MIT (see repository license file when present).

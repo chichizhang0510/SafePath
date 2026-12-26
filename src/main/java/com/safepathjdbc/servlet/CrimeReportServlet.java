@@ -299,15 +299,13 @@ public class CrimeReportServlet extends HttpServlet {
             return null;
         }
         try {
-            // Try parsing datetime-local format: "yyyy-MM-ddTHH:mm"
             return LocalDateTime.parse(dt, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
         } catch (DateTimeParseException e) {
             try {
-                // Fallback: try ISO format
                 return LocalDateTime.parse(dt);
             } catch (DateTimeParseException e2) {
-                // If all else fails, return current time
-                return LocalDateTime.now();
+                // Invalid input must not silently become "now"
+                return null;
             }
         }
     }

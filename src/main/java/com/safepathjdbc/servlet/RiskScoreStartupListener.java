@@ -1,46 +1,56 @@
 package com.safepathjdbc.servlet;
 
+import com.safepathjdbc.config.AppConfig;
+import com.safepathjdbc.config.DataSourceProvider;
+import com.safepathjdbc.service.RiskScoreUpdateServiceJdbc;
+import com.safepathjdbc.util.DatabaseInitializer;
 import jakarta.servlet.ServletContextEvent;
 import jakarta.servlet.ServletContextListener;
 import jakarta.servlet.annotation.WebListener;
-
-import com.safepathjdbc.service.RiskScoreUpdateServiceJdbc;
-import com.safepathjdbc.util.DatabaseInitializer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * Trigger risk score ETL script automatically once when the web application starts.
- *
- * This will:
- * 1) Ensure the database schema is initialized.
- * 2) Start a background task that runs the Python ETL to update street_segment_risk.
+ * Initializes schema on startup. Optionally triggers risk ETL when configured.
  */
 @WebListener
 public class RiskScoreStartupListener implements ServletContextListener {
+
+    private static final Logger log = LoggerFactory.getLogger(RiskScoreStartupListener.class);
 
     private RiskScoreUpdateServiceJdbc service;
 
     @Override
     public void contextInitialized(ServletContextEvent sce) {
-        System.out.println("RiskScoreStartupListener: Web application starting, initializing database and triggering risk score update...");
+        log.info("SafePath starting");
         try {
-            // Ensure DB schema exists
+            AppConfig.get().assertAdminKeyConfiguredIfProduction();
             DatabaseInitializer.initializeIfNeeded();
 
-            // Trigger ETL once on startup (in background thread inside service)
-            service = new RiskScoreUpdateServiceJdbc();
-            String taskId = service.triggerUpdateForce();
-            System.out.println("RiskScoreStartupListener: Triggered risk score update taskId=" + taskId);
+            boolean updateOnStartup = AppConfig.get().getBoolean("safepath.risk.update-on-startup", false);
+            if (updateOnStartup) {
+                service = new RiskScoreUpdateServiceJdbc();
+                sce.getServletContext().setAttribute(RiskScoreUpdateServiceJdbc.class.getName(), service);
+                String taskId = service.triggerUpdate();
+                log.info("Startup risk score update triggered taskId={}", taskId);
+            } else {
+                log.info("Startup risk score update skipped (safepath.risk.update-on-startup=false)");
+            }
         } catch (Exception e) {
-            System.err.println("RiskScoreStartupListener: Failed to trigger startup risk score update: " + e.getMessage());
-            e.printStackTrace();
+            log.error("Startup initialization failed: {}", e.getMessage(), e);
         }
     }
 
     @Override
     public void contextDestroyed(ServletContextEvent sce) {
-        // nothing special; RiskScoreUpdateServiceJdbc uses an ExecutorService
-        // which will be cleaned up when the JVM shuts down with Jetty.
+        Object attr = sce.getServletContext().getAttribute(RiskScoreUpdateServiceJdbc.class.getName());
+        if (attr instanceof RiskScoreUpdateServiceJdbc svc) {
+            svc.shutdown();
+        }
+        if (service != null) {
+            service.shutdown();
+        }
+        DataSourceProvider.shutdown();
+        log.info("SafePath stopped");
     }
 }
-
-

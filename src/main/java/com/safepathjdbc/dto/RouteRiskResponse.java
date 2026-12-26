@@ -3,8 +3,8 @@ package com.safepathjdbc.dto;
 import java.util.List;
 
 /**
- * route risk analysis result DTO, structure is consistent with the Spring Boot version,
- * to facilitate frontend reuse of the same parsing logic.
+ * Route risk analysis result. Includes coverage metadata so clients can
+ * distinguish "safe" from "unknown / insufficient data".
  */
 public class RouteRiskResponse {
 
@@ -25,13 +25,13 @@ public class RouteRiskResponse {
         this.routes = routes;
     }
 
-    /**
-     * the overall risk information of a single route.
-     */
     public static class RouteRisk {
         private String routeName;
-        private double totalRiskScore;
+        /** Null when no geographic matches (UNKNOWN); never coerced to 0.0. */
+        private Double totalRiskScore;
         private int totalSteps;
+        private double coverageRatio;
+        private String overallRiskLabel;
         private List<StepRisk> stepRisks;
 
         public String getRouteName() {
@@ -42,11 +42,11 @@ public class RouteRiskResponse {
             this.routeName = routeName;
         }
 
-        public double getTotalRiskScore() {
+        public Double getTotalRiskScore() {
             return totalRiskScore;
         }
 
-        public void setTotalRiskScore(double totalRiskScore) {
+        public void setTotalRiskScore(Double totalRiskScore) {
             this.totalRiskScore = totalRiskScore;
         }
 
@@ -58,6 +58,22 @@ public class RouteRiskResponse {
             this.totalSteps = totalSteps;
         }
 
+        public double getCoverageRatio() {
+            return coverageRatio;
+        }
+
+        public void setCoverageRatio(double coverageRatio) {
+            this.coverageRatio = coverageRatio;
+        }
+
+        public String getOverallRiskLabel() {
+            return overallRiskLabel;
+        }
+
+        public void setOverallRiskLabel(String overallRiskLabel) {
+            this.overallRiskLabel = overallRiskLabel;
+        }
+
         public List<StepRisk> getStepRisks() {
             return stepRisks;
         }
@@ -67,18 +83,19 @@ public class RouteRiskResponse {
         }
     }
 
-    /**
-     * the risk information of a single step.
-     */
     public static class StepRisk {
-        private double averageRiskScore;
+        /** Null when unmatched; never coerced to 0.0. */
+        private Double averageRiskScore;
         private String dominantRiskLabel;
+        private int sampledPoints;
+        private int matchedPoints;
+        private double coverageRatio;
 
-        public double getAverageRiskScore() {
+        public Double getAverageRiskScore() {
             return averageRiskScore;
         }
 
-        public void setAverageRiskScore(double averageRiskScore) {
+        public void setAverageRiskScore(Double averageRiskScore) {
             this.averageRiskScore = averageRiskScore;
         }
 
@@ -89,7 +106,29 @@ public class RouteRiskResponse {
         public void setDominantRiskLabel(String dominantRiskLabel) {
             this.dominantRiskLabel = dominantRiskLabel;
         }
+
+        public int getSampledPoints() {
+            return sampledPoints;
+        }
+
+        public void setSampledPoints(int sampledPoints) {
+            this.sampledPoints = sampledPoints;
+        }
+
+        public int getMatchedPoints() {
+            return matchedPoints;
+        }
+
+        public void setMatchedPoints(int matchedPoints) {
+            this.matchedPoints = matchedPoints;
+        }
+
+        public double getCoverageRatio() {
+            return coverageRatio;
+        }
+
+        public void setCoverageRatio(double coverageRatio) {
+            this.coverageRatio = coverageRatio;
+        }
     }
 }
-
-

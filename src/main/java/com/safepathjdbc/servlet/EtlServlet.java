@@ -1,12 +1,12 @@
 package com.safepathjdbc.servlet;
 
+import com.safepathjdbc.api.JsonResponses;
 import com.safepathjdbc.etl.EtlResult;
 import com.safepathjdbc.etl.RealTimeEtlProcessor;
 import com.safepathjdbc.etl.SpdCrimeEtlProcessor;
 import com.safepathjdbc.etl.SpdCrimeEtlResult;
 import com.safepathjdbc.etl.StreetSegmentEtlProcessor;
 import com.safepathjdbc.util.ConnectionManager;
-
 import jakarta.servlet.ServletException;
 import jakarta.servlet.annotation.MultipartConfig;
 import jakarta.servlet.annotation.WebServlet;
@@ -14,6 +14,7 @@ import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.Part;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.sql.Connection;
@@ -22,9 +23,16 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
 
 @WebServlet(urlPatterns = "/etl/*")
-@MultipartConfig
+@MultipartConfig(
+    maxFileSize = 52_428_800L,
+    maxRequestSize = 57_671_680L,
+    fileSizeThreshold = 1_048_576
+)
 public class EtlServlet extends HttpServlet {
 
     private final RealTimeEtlProcessor realTimeProcessor = new RealTimeEtlProcessor();
@@ -34,153 +42,88 @@ public class EtlServlet extends HttpServlet {
     @Override
     protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
         String pathInfo = req.getPathInfo();
-        resp.setContentType("application/json");
-        resp.setCharacterEncoding("UTF-8");
-
         if ("/realtime-911".equals(pathInfo)) {
-            handleRealTimeEtl(req, resp);
+            handleUpload(req, resp, "realtime-911", "Seattle Real Time Fire 911", realTimeProcessor);
         } else if ("/spd-crime".equals(pathInfo)) {
-            handleSpdCrimeEtl(req, resp);
+            handleUpload(req, resp, "spd-crime", "SPD Crime Data", spdCrimeProcessor);
         } else if ("/street-segments".equals(pathInfo)) {
-            handleStreetSegmentEtl(req, resp);
+            handleUpload(req, resp, "street-segments", "Seattle Street Segments Data", streetSegmentProcessor);
         } else {
-            resp.setStatus(HttpServletResponse.SC_NOT_FOUND);
-            resp.getWriter().write("{\"error\":\"Endpoint not found\"}");
+            JsonResponses.writeError(resp, HttpServletResponse.SC_NOT_FOUND, "Endpoint not found");
         }
     }
 
-    private void handleSpdCrimeEtl(HttpServletRequest req, HttpServletResponse resp) throws IOException, ServletException {
+    private void handleUpload(HttpServletRequest req,
+                              HttpServletResponse resp,
+                              String dataType,
+                              String sourceName,
+                              com.safepathjdbc.etl.EtlProcessor processor) throws IOException, ServletException {
         Part filePart = req.getPart("file");
         if (filePart == null) {
-            resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-            resp.getWriter().write("{\"error\":\"Missing file part\"}");
+            JsonResponses.writeError(resp, HttpServletResponse.SC_BAD_REQUEST, "Missing file part");
+            return;
+        }
+        String submitted = filePart.getSubmittedFileName();
+        if (submitted == null || !submitted.toLowerCase(Locale.ROOT).endsWith(".csv")) {
+            JsonResponses.writeError(resp, HttpServletResponse.SC_BAD_REQUEST, "Only .csv uploads are accepted");
             return;
         }
 
         try (InputStream is = filePart.getInputStream()) {
-            int sourceId = getOrCreateSource("SPD Crime Data");
+            int sourceId = getOrCreateSource(sourceName);
             int etlId = createEtlRun(sourceId);
-
-            // Note: We might want to pass etlId to processor in future, but interface is fixed for now.
-            EtlResult result = spdCrimeProcessor.process(is, sourceId);
-            
-            // If result is SpdCrimeEtlResult, we can get more details
+            EtlResult result = processor.process(is, sourceId);
             updateEtlRun(etlId, result);
 
-            StringBuilder json = new StringBuilder();
-            json.append("{");
-            json.append("\"status\":\"SUCCESS\",");
-            json.append("\"etlId\":").append(etlId).append(",");
-            json.append("\"dataType\":\"spd-crime\",");
-            json.append("\"totalRows\":").append(result.getTotalRows()).append(",");
-            json.append("\"invalidRows\":").append(result.getInvalidRows()).append(",");
-            json.append("\"validRows\":").append(result.getTotalRows() - result.getInvalidRows()).append(",");
-            
-            if (result instanceof SpdCrimeEtlResult) {
-                SpdCrimeEtlResult spdResult = (SpdCrimeEtlResult) result;
-                int duplicateReports = result.getTotalRows() - result.getInvalidRows() - spdResult.getInsertedReports();
-                
-                json.append("\"insertedReports\":").append(spdResult.getInsertedReports()).append(",");
-                json.append("\"insertedOffenses\":").append(spdResult.getInsertedOffenses()).append(",");
-                json.append("\"duplicateReports\":").append(duplicateReports).append(",");
-                json.append("\"newOffenseTypes\":").append(spdResult.getNewOffenseTypes()).append(",");
-                json.append("\"totalInsertedRows\":").append(result.getInsertedRows()).append(",");
-                
-                // Success rate based on NEW reports inserted (not offenses, as reports are the main entity)
-                json.append("\"newDataRate\":\"").append(String.format("%.2f", 
-                    result.getTotalRows() > 0 ? (spdResult.getInsertedReports() * 100.0 / result.getTotalRows()) : 0))
-                    .append("%\",");
-                
-                // Processing success rate (valid data that was processed without errors)
-                json.append("\"processSuccessRate\":\"").append(String.format("%.2f", 
-                    result.getTotalRows() > 0 ? ((result.getTotalRows() - result.getInvalidRows()) * 100.0 / result.getTotalRows()) : 0))
-                    .append("%\"");
-            } else {
-                json.append("\"insertedRows\":").append(result.getInsertedRows());
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("status", "SUCCESS");
+            body.put("etlId", etlId);
+            body.put("dataType", dataType);
+            body.put("totalRows", result.getTotalRows());
+            body.put("invalidRows", result.getInvalidRows());
+            body.put("validRows", result.getTotalRows() - result.getInvalidRows());
+            body.put("insertedRows", result.getInsertedRows());
+            body.put("duplicateRows", result.getDuplicateRows());
+            body.put("newDataRate", String.format(Locale.US, "%.2f%%",
+                result.getTotalRows() > 0 ? (result.getInsertedRows() * 100.0 / result.getTotalRows()) : 0));
+            body.put("processSuccessRate", String.format(Locale.US, "%.2f%%",
+                result.getTotalRows() > 0
+                    ? ((result.getTotalRows() - result.getInvalidRows()) * 100.0 / result.getTotalRows()) : 0));
+
+            if (result instanceof SpdCrimeEtlResult spd) {
+                int duplicateReports = result.getTotalRows() - result.getInvalidRows() - spd.getInsertedReports();
+                body.put("insertedReports", spd.getInsertedReports());
+                body.put("insertedOffenses", spd.getInsertedOffenses());
+                body.put("duplicateReports", Math.max(0, duplicateReports));
+                body.put("newOffenseTypes", spd.getNewOffenseTypes());
             }
-            
-            json.append("}");
-            resp.getWriter().write(json.toString());
 
+            JsonResponses.writeJson(resp, HttpServletResponse.SC_OK, body);
         } catch (Exception e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"" + escapeJson(e.getMessage()) + "\"}");
-        }
-    }
-
-    private void handleRealTimeEtl(HttpServletRequest req, HttpServletResponse resp) throws IOException, ServletException {
-        Part filePart = req.getPart("file");
-        if (filePart == null) {
-            resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-            resp.getWriter().write("{\"error\":\"Missing file part\"}");
-            return;
-        }
-
-        try (InputStream is = filePart.getInputStream()) {
-            // 1. Create Source record (or find existing)
-            int sourceId = getOrCreateSource("Seattle Real Time Fire 911");
-
-            // 2. Create ETL Run record (start)
-            int etlId = createEtlRun(sourceId);
-
-            // 3. Process
-            EtlResult result = realTimeProcessor.process(is, sourceId);
-
-            // 4. Update ETL Run record (end)
-            updateEtlRun(etlId, result);
-
-            // 5. Response - Unified format with more details
-            StringBuilder json = new StringBuilder();
-            json.append("{");
-            json.append("\"status\":\"SUCCESS\",");
-            json.append("\"etlId\":").append(etlId).append(",");
-            json.append("\"dataType\":\"realtime-911\",");
-            json.append("\"totalRows\":").append(result.getTotalRows()).append(",");
-            json.append("\"insertedRows\":").append(result.getInsertedRows()).append(",");
-            json.append("\"duplicateRows\":").append(result.getDuplicateRows()).append(",");
-            json.append("\"invalidRows\":").append(result.getInvalidRows()).append(",");
-            json.append("\"validRows\":").append(result.getTotalRows() - result.getInvalidRows()).append(",");
-            
-            // New data rate - percentage of truly new data inserted
-            json.append("\"newDataRate\":\"").append(String.format("%.2f", 
-                result.getTotalRows() > 0 ? (result.getInsertedRows() * 100.0 / result.getTotalRows()) : 0))
-                .append("%\",");
-            
-            // Processing success rate - percentage of valid data (excluding invalid rows)
-            json.append("\"processSuccessRate\":\"").append(String.format("%.2f", 
-                result.getTotalRows() > 0 ? ((result.getTotalRows() - result.getInvalidRows()) * 100.0 / result.getTotalRows()) : 0))
-                .append("%\"");
-            
-            json.append("}");
-            
-            resp.getWriter().write(json.toString());
-
-        } catch (Exception e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"" + escapeJson(e.getMessage()) + "\"}");
+            JsonResponses.writeServerError(resp, "ETL processing failed", e);
         }
     }
 
     private int getOrCreateSource(String sourceName) throws Exception {
         String selectSql = "SELECT source_id FROM sources WHERE source_name = ?";
         String insertSql = "INSERT INTO sources (source_name, created_at) VALUES (?, ?)";
-        
         try (Connection conn = ConnectionManager.getConnection()) {
             try (PreparedStatement ps = conn.prepareStatement(selectSql)) {
                 ps.setString(1, sourceName);
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) return rs.getInt(1);
+                    if (rs.next()) {
+                        return rs.getInt(1);
+                    }
                 }
             }
-            
             try (PreparedStatement ps = conn.prepareStatement(insertSql, Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, sourceName);
                 ps.setTimestamp(2, Timestamp.valueOf(LocalDateTime.now()));
                 ps.executeUpdate();
                 try (ResultSet rs = ps.getGeneratedKeys()) {
-                    if (rs.next()) return rs.getInt(1);
+                    if (rs.next()) {
+                        return rs.getInt(1);
+                    }
                 }
             }
         }
@@ -195,7 +138,9 @@ public class EtlServlet extends HttpServlet {
             ps.setTimestamp(2, Timestamp.valueOf(LocalDateTime.now()));
             ps.executeUpdate();
             try (ResultSet rs = ps.getGeneratedKeys()) {
-                if (rs.next()) return rs.getInt(1);
+                if (rs.next()) {
+                    return rs.getInt(1);
+                }
             }
         }
         throw new Exception("Failed to create ETL run");
@@ -206,62 +151,9 @@ public class EtlServlet extends HttpServlet {
         try (Connection conn = ConnectionManager.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, result.getTotalRows());
-            ps.setInt(2, result.getInvalidRows()); // Assuming we added invalid_count column as per design doc
+            ps.setInt(2, result.getInvalidRows());
             ps.setInt(3, etlId);
             ps.executeUpdate();
         }
-    }
-
-    private void handleStreetSegmentEtl(HttpServletRequest req, HttpServletResponse resp) throws IOException, ServletException {
-        Part filePart = req.getPart("file");
-        if (filePart == null) {
-            resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-            resp.getWriter().write("{\"error\":\"Missing file part\"}");
-            return;
-        }
-
-        try (InputStream is = filePart.getInputStream()) {
-            int sourceId = getOrCreateSource("Seattle Street Segments Data");
-            int etlId = createEtlRun(sourceId);
-
-            EtlResult result = streetSegmentProcessor.process(is, sourceId);
-            updateEtlRun(etlId, result);
-
-            StringBuilder json = new StringBuilder();
-            json.append("{");
-            json.append("\"status\":\"SUCCESS\",");
-            json.append("\"etlId\":").append(etlId).append(",");
-            json.append("\"dataType\":\"street-segments\",");
-            json.append("\"totalRows\":").append(result.getTotalRows()).append(",");
-            json.append("\"insertedRows\":").append(result.getInsertedRows()).append(",");
-            json.append("\"duplicateRows\":").append(result.getDuplicateRows()).append(",");
-            json.append("\"invalidRows\":").append(result.getInvalidRows()).append(",");
-            json.append("\"validRows\":").append(result.getTotalRows() - result.getInvalidRows()).append(",");
-            json.append("\"newDataRate\":\"").append(String.format("%.2f", 
-                result.getTotalRows() > 0 ? (result.getInsertedRows() * 100.0 / result.getTotalRows()) : 0))
-                .append("%\",");
-            json.append("\"processSuccessRate\":\"").append(String.format("%.2f", 
-                result.getTotalRows() > 0 ? ((result.getTotalRows() - result.getInvalidRows()) * 100.0 / result.getTotalRows()) : 0))
-                .append("%\"");
-            json.append("}");
-            
-            resp.getWriter().write(json.toString());
-
-        } catch (Exception e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"" + escapeJson(e.getMessage()) + "\"}");
-        }
-    }
-
-    private String escapeJson(String s) {
-        if (s == null) return "";
-        return s.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\b", "\\b")
-                .replace("\f", "\\f")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t");
     }
 }
