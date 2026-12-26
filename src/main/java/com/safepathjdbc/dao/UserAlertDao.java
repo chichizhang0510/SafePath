@@ -3,14 +3,30 @@ package com.safepathjdbc.dao;
 import com.safepathjdbc.model.UserAlert;
 import com.safepathjdbc.util.ConnectionManager;
 
+import javax.sql.DataSource;
+
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
 
 public class UserAlertDao {
+    private final DataSource dataSource;
+
+    public UserAlertDao() {
+        this(null);
+    }
+
+    public UserAlertDao(DataSource dataSource) {
+        this.dataSource = dataSource;
+    }
+
+    private Connection connection() throws SQLException {
+        return dataSource != null ? dataSource.getConnection() : ConnectionManager.getConnection();
+    }
+
     public UserAlert create(UserAlert a) throws SQLException {
         String sql = "INSERT INTO user_alerts (user_id, radius_m, center_lat, center_lon, crime_type_filter, active_flag) VALUES (?, ?, ?, ?, ?, ?)";
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             ps.setInt(1, a.getUserId());
             if (a.getRadiusM() == null) ps.setNull(2, Types.INTEGER); else ps.setInt(2, a.getRadiusM());
             if (a.getCenterLat() == null) ps.setNull(3, Types.DOUBLE); else ps.setDouble(3, a.getCenterLat());
@@ -25,7 +41,7 @@ public class UserAlertDao {
 
     public UserAlert findById(Long id) throws SQLException {
         String sql = "SELECT alert_id, user_id, radius_m, center_lat, center_lon, crime_type_filter, active_flag, created_at, updated_at FROM user_alerts WHERE alert_id = ?";
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setLong(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
@@ -49,7 +65,7 @@ public class UserAlertDao {
     public List<UserAlert> findAll() throws SQLException {
         String sql = "SELECT alert_id, user_id, radius_m, center_lat, center_lon, crime_type_filter, active_flag, created_at, updated_at FROM user_alerts ORDER BY alert_id";
         List<UserAlert> out = new ArrayList<>();
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 UserAlert a = new UserAlert();
                 a.setAlertId(rs.getInt("alert_id"));
@@ -70,7 +86,7 @@ public class UserAlertDao {
     public List<UserAlert> findByUserId(int userId) throws SQLException {
         String sql = "SELECT alert_id, user_id, radius_m, center_lat, center_lon, crime_type_filter, active_flag, created_at, updated_at FROM user_alerts WHERE user_id = ? ORDER BY alert_id";
         List<UserAlert> out = new ArrayList<>();
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setInt(1, userId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -93,7 +109,7 @@ public class UserAlertDao {
 
     public boolean update(UserAlert a) throws SQLException {
         String sql = "UPDATE user_alerts SET user_id = ?, radius_m = ?, center_lat = ?, center_lon = ?, crime_type_filter = ?, active_flag = ? WHERE alert_id = ?";
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setInt(1, a.getUserId());
             if (a.getRadiusM() == null) ps.setNull(2, Types.INTEGER); else ps.setInt(2, a.getRadiusM());
             if (a.getCenterLat() == null) ps.setNull(3, Types.DOUBLE); else ps.setDouble(3, a.getCenterLat());
@@ -107,7 +123,7 @@ public class UserAlertDao {
 
     public boolean delete(Long id) throws SQLException {
         String sql = "DELETE FROM user_alerts WHERE alert_id = ?";
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setLong(1, id);
             return ps.executeUpdate() > 0;
         }

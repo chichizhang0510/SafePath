@@ -111,6 +111,25 @@ CREATE TABLE IF NOT EXISTS street_segments (
         ON UPDATE CASCADE ON DELETE SET NULL
 );
 
+-- Create street_segment_risk table if not exists (required for route-risk scoring)
+CREATE TABLE IF NOT EXISTS street_segment_risk (
+    unitid VARCHAR(50) PRIMARY KEY,
+    cluster_id INT NOT NULL,
+    risk_label VARCHAR(10) NOT NULL,
+    risk_score DOUBLE NOT NULL,
+    incident_density DOUBLE,
+    night_fraction DOUBLE,
+    last_90d_incidents INT,
+    model_version VARCHAR(20),
+    override_reason VARCHAR(255),
+    updated_at DATETIME NOT NULL,
+    FOREIGN KEY (unitid) REFERENCES street_segments(unitid)
+        ON UPDATE CASCADE ON DELETE CASCADE
+);
+
+-- Spatial lookup helpers (MySQL ignores IF NOT EXISTS on indexes in older versions — safe to re-run via initializer)
+CREATE INDEX idx_street_segments_mid ON street_segments (gis_mid_x, gis_mid_y);
+
 -- Create users table if not exists
 CREATE TABLE IF NOT EXISTS users (
     user_id INT AUTO_INCREMENT PRIMARY KEY,

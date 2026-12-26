@@ -12,10 +12,26 @@ import java.util.List;
 import com.safepathjdbc.model.CrimeReport;
 import com.safepathjdbc.util.ConnectionManager;
 
+import javax.sql.DataSource;
+
 public class CrimeReportDao {
+    private final DataSource dataSource;
+
+    public CrimeReportDao() {
+        this(null);
+    }
+
+    public CrimeReportDao(DataSource dataSource) {
+        this.dataSource = dataSource;
+    }
+
+    private Connection connection() throws SQLException {
+        return dataSource != null ? dataSource.getConnection() : ConnectionManager.getConnection();
+    }
+
     public CrimeReport create(CrimeReport r) throws SQLException {
         String sql = "INSERT INTO crime_reports (report_number, report_datetime, precinct, sector, beat, mcpp_neighborhood, blurred_address, blurred_latitude, blurred_longitude) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, r.getReportNumber());
             ps.setTimestamp(2, r.getReportDatetime() == null ? null : Timestamp.valueOf(r.getReportDatetime()));
             ps.setString(3, r.getPrecinct());
@@ -32,7 +48,7 @@ public class CrimeReportDao {
 
     public CrimeReport findById(String reportNumber) throws SQLException {
         String sql = "SELECT report_number, report_datetime, precinct, sector, beat, mcpp_neighborhood, blurred_address, blurred_latitude, blurred_longitude FROM crime_reports WHERE report_number = ?";
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, reportNumber);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
@@ -57,7 +73,7 @@ public class CrimeReportDao {
     public List<CrimeReport> findAll() throws SQLException {
         String sql = "SELECT report_number, report_datetime, precinct, sector, beat, mcpp_neighborhood, blurred_address, blurred_latitude, blurred_longitude FROM crime_reports ORDER BY report_datetime DESC";
         List<CrimeReport> out = new ArrayList<>();
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 CrimeReport r = new CrimeReport();
                 r.setReportNumber(rs.getString("report_number"));
@@ -78,7 +94,7 @@ public class CrimeReportDao {
 
     public boolean update(CrimeReport r) throws SQLException {
         String sql = "UPDATE crime_reports SET report_datetime = ?, precinct = ?, sector = ?, beat = ?, mcpp_neighborhood = ?, blurred_address = ?, blurred_latitude = ?, blurred_longitude = ? WHERE report_number = ?";
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setTimestamp(1, r.getReportDatetime() == null ? null : Timestamp.valueOf(r.getReportDatetime()));
             ps.setString(2, r.getPrecinct());
             ps.setString(3, r.getSector());
@@ -94,7 +110,7 @@ public class CrimeReportDao {
 
     public boolean delete(String reportNumber) throws SQLException {
         String sql = "DELETE FROM crime_reports WHERE report_number = ?";
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, reportNumber);
             return ps.executeUpdate() > 0;
         }
@@ -119,7 +135,7 @@ public class CrimeReportDao {
         sql.append(" ORDER BY report_datetime DESC");
         
         List<CrimeReport> out = new ArrayList<>();
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
             for (int i = 0; i < params.size(); i++) {
                 ps.setString(i + 1, params.get(i));
             }
@@ -170,7 +186,7 @@ public class CrimeReportDao {
         sql.append(" ORDER BY report_datetime DESC");
 
         List<CrimeReport> pre = new ArrayList<>();
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
             ps.setDouble(1, minLat);
             ps.setDouble(2, maxLat);
             ps.setDouble(3, minLon);
@@ -245,7 +261,7 @@ public class CrimeReportDao {
         sql.append("GROUP BY cr.report_number ");
         sql.append("LIMIT ?");
 
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+        try (Connection c = connection(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
             int idx = 1;
             if (radiusInMeters > 0) {
                 ps.setDouble(idx++, lat);
@@ -307,7 +323,7 @@ public class CrimeReportDao {
                      "ORDER BY ot.offense_parent_group";
 
         List<String> offenseTypes = new ArrayList<>();
-        try (Connection c = ConnectionManager.getConnection();
+        try (Connection c = connection();
              PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, reportNumber);
             try (ResultSet rs = ps.executeQuery()) {
@@ -328,7 +344,7 @@ public class CrimeReportDao {
     public List<String> getAllOffenseTypes() throws SQLException {
         String sql = "SELECT DISTINCT offense_parent_group FROM offense_types WHERE offense_parent_group IS NOT NULL AND offense_parent_group != '' AND offense_parent_group != '-' ORDER BY offense_parent_group";
         List<String> offenseTypes = new ArrayList<>();
-        try (Connection c = ConnectionManager.getConnection();
+        try (Connection c = connection();
              PreparedStatement ps = c.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {

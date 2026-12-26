@@ -3,30 +3,36 @@ package com.safepathjdbc.service;
 import com.safepathjdbc.dao.StreetSegmentRiskDao;
 import com.safepathjdbc.dto.StreetSegmentRiskDto;
 import com.safepathjdbc.model.StreetSegmentRisk;
+import com.safepathjdbc.web.InputValidators;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * JDBC implementation of safety recommendation service for street segments.
+ * Street-segment safety recommendation service.
  */
 public class SafetyRecommendationServiceJdbc {
 
-    private final StreetSegmentRiskDao dao = new StreetSegmentRiskDao();
+    private final StreetSegmentRiskDao dao;
+
+    public SafetyRecommendationServiceJdbc(StreetSegmentRiskDao dao) {
+        this.dao = dao;
+    }
 
     public StreetSegmentRiskDto getRiskBySegment(String unitid) throws SQLException {
         if (unitid == null || unitid.isBlank()) return null;
-        StreetSegmentRisk risk = dao.findByUnitidWithStreet(unitid);
+        StreetSegmentRisk risk = dao.findByUnitidWithStreet(unitid.trim());
         return risk == null ? null : toDto(risk);
     }
 
-    public List<StreetSegmentRiskDto> getRisksByBoundingBox(double west, double south, double east, double north) throws SQLException {
-        if (east < west || north < south) {
+    public List<StreetSegmentRiskDto> getRisksByBoundingBox(double west, double south, double east, double north)
+        throws SQLException {
+        if (!InputValidators.isValidBoundingBox(west, south, east, north)) {
             throw new IllegalArgumentException("Invalid bounding box");
         }
         List<StreetSegmentRisk> list = dao.findWithinBounds(west, south, east, north);
-        List<StreetSegmentRiskDto> out = new ArrayList<>();
+        List<StreetSegmentRiskDto> out = new ArrayList<>(list.size());
         for (StreetSegmentRisk r : list) {
             out.add(toDto(r));
         }
@@ -50,5 +56,3 @@ public class SafetyRecommendationServiceJdbc {
         return dto;
     }
 }
-
-

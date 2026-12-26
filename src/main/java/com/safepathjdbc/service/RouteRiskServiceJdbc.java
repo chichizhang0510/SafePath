@@ -1,26 +1,34 @@
 package com.safepathjdbc.service;
 
-import java.sql.SQLException;
+import com.safepathjdbc.dto.GoogleRouteRequest;
+import com.safepathjdbc.dto.RouteRiskResponse;
+import com.safepathjdbc.geo.LatLng;
+import com.safepathjdbc.geo.PolylineDecoder;
+import com.safepathjdbc.geo.SegmentPoint;
+import com.safepathjdbc.geo.SegmentRiskLookup;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-
-import com.safepathjdbc.dao.StreetSegmentRiskDao;
-import com.safepathjdbc.dto.GoogleRouteRequest;
-import com.safepathjdbc.dto.RouteRiskResponse;
-import com.safepathjdbc.model.StreetSegmentRisk;
-import com.safepathjdbc.util.PolylineDecoder;
+import java.util.Optional;
 
 /**
- * Pure JDBC version of route risk analysis service,
- * logic reference RouteRiskServiceImpl in Spring Boot.
+ * Route risk analysis: decode polylines, sample points, aggregate nearest-segment risk.
+ * Uses an injected {@link SegmentRiskLookup} (typically an in-memory index) — no N+1 DB.
  */
 public class RouteRiskServiceJdbc {
 
-    private final StreetSegmentRiskDao riskDao = new StreetSegmentRiskDao();
+    /** Cap points per step to keep scoring bounded for long polylines. */
+    static final int MAX_POINTS_PER_STEP = 64;
 
-    public RouteRiskResponse analyzeRoutes(GoogleRouteRequest request) throws SQLException {
+    private final SegmentRiskLookup riskLookup;
+
+    public RouteRiskServiceJdbc(SegmentRiskLookup riskLookup) {
+        this.riskLookup = riskLookup;
+    }
+
+    public RouteRiskResponse analyzeRoutes(GoogleRouteRequest request) {
         List<RouteRiskResponse.RouteRisk> routeRisks = new ArrayList<>();
 
         if (request == null || request.getRoutes() == null) {
@@ -43,13 +51,12 @@ public class RouteRiskServiceJdbc {
 
             if (route.getLegs() != null) {
                 for (GoogleRouteRequest.Leg leg : route.getLegs()) {
-                    if (leg.getSteps() != null) {
-                        for (GoogleRouteRequest.Step step : leg.getSteps()) {
-                            RouteRiskResponse.StepRisk stepRisk = analyzeStep(step);
-                            stepRisks.add(stepRisk);
-                            totalRouteRisk += stepRisk.getAverageRiskScore();
-                            totalSteps++;
-                        }
+                    if (leg.getSteps() == null) continue;
+                    for (GoogleRouteRequest.Step step : leg.getSteps()) {
+                        RouteRiskResponse.StepRisk stepRisk = analyzeStep(step);
+                        stepRisks.add(stepRisk);
+                        totalRouteRisk += stepRisk.getAverageRiskScore();
+                        totalSteps++;
                     }
                 }
             }
@@ -57,49 +64,15 @@ public class RouteRiskServiceJdbc {
             routeRisk.setStepRisks(stepRisks);
             routeRisk.setTotalSteps(totalSteps);
             routeRisk.setTotalRiskScore(totalSteps > 0 ? totalRouteRisk / totalSteps : 0.0);
-
             routeRisks.add(routeRisk);
         }
 
         return new RouteRiskResponse(routeRisks);
     }
 
-    /**
-     * 分析单个 step：解码 polyline，按点取最近路段的风险分数。
-     */
-    private RouteRiskResponse.StepRisk analyzeStep(GoogleRouteRequest.Step step) throws SQLException {
+    RouteRiskResponse.StepRisk analyzeStep(GoogleRouteRequest.Step step) {
         RouteRiskResponse.StepRisk stepRisk = new RouteRiskResponse.StepRisk();
-
-        // 解码 polyline
-        List<PolylineDecoder.LatLng> points = new ArrayList<>();
-        if (step.getPolyline() != null && step.getPolyline().getPoints() != null) {
-            String polylineStr = step.getPolyline().getPoints();
-            // Only try to decode if it's not empty or a placeholder
-            if (!polylineStr.isEmpty() && !polylineStr.equals("encoded_polyline_string")) {
-                try {
-                    points = PolylineDecoder.decode(polylineStr);
-                } catch (Exception e) {
-                    // Polyline decode failed, will fall back to start/end locations
-                    System.err.println("Warning: Failed to decode polyline: " + e.getMessage());
-                }
-            }
-        }
-
-        // 如果没有 polyline，用起点/终点兜底
-        if (points.isEmpty()) {
-            if (step.getStartLocation() != null) {
-                points.add(new PolylineDecoder.LatLng(
-                    step.getStartLocation().getLat(),
-                    step.getStartLocation().getLng()
-                ));
-            }
-            if (step.getEndLocation() != null) {
-                points.add(new PolylineDecoder.LatLng(
-                    step.getEndLocation().getLat(),
-                    step.getEndLocation().getLng()
-                ));
-            }
-        }
+        List<LatLng> points = extractPoints(step);
 
         if (points.isEmpty()) {
             stepRisk.setAverageRiskScore(0.0);
@@ -110,21 +83,20 @@ public class RouteRiskServiceJdbc {
         List<Double> riskScores = new ArrayList<>();
         Map<String, Integer> labelCounts = new HashMap<>();
 
-        for (PolylineDecoder.LatLng p : points) {
-            StreetSegmentRisk risk = riskDao.findNearestSegment(p.lat, p.lng);
-            if (risk != null && risk.getRiskScore() != null) {
-                riskScores.add(risk.getRiskScore());
-                String label = risk.getRiskLabel() != null ? risk.getRiskLabel() : "UNKNOWN";
-                labelCounts.put(label, labelCounts.getOrDefault(label, 0) + 1);
+        for (LatLng p : points) {
+            Optional<SegmentPoint> nearest = riskLookup.findNearest(p.lat(), p.lng());
+            if (nearest.isEmpty()) continue;
+            SegmentPoint seg = nearest.get();
+            if (seg.riskScore() != null) {
+                riskScores.add(seg.riskScore());
             }
+            String label = seg.riskLabel() != null ? seg.riskLabel() : "UNKNOWN";
+            labelCounts.merge(label, 1, Integer::sum);
         }
 
-        double avgRisk;
-        if (riskScores.isEmpty()) {
-            avgRisk = 0.0;
-        } else {
-            avgRisk = riskScores.stream().mapToDouble(Double::doubleValue).average().orElse(0.0);
-        }
+        double avgRisk = riskScores.isEmpty()
+            ? 0.0
+            : riskScores.stream().mapToDouble(Double::doubleValue).average().orElse(0.0);
         stepRisk.setAverageRiskScore(avgRisk);
 
         String dominantLabel = labelCounts.entrySet().stream()
@@ -132,9 +104,39 @@ public class RouteRiskServiceJdbc {
             .map(Map.Entry::getKey)
             .orElse("UNKNOWN");
         stepRisk.setDominantRiskLabel(dominantLabel);
-
         return stepRisk;
     }
+
+    static List<LatLng> extractPoints(GoogleRouteRequest.Step step) {
+        List<LatLng> points = new ArrayList<>();
+        if (step.getPolyline() != null && step.getPolyline().getPoints() != null) {
+            String polylineStr = step.getPolyline().getPoints();
+            if (!polylineStr.isEmpty() && !"encoded_polyline_string".equals(polylineStr)) {
+                points.addAll(PolylineDecoder.decode(polylineStr));
+            }
+        }
+
+        if (points.isEmpty()) {
+            if (step.getStartLocation() != null) {
+                points.add(new LatLng(step.getStartLocation().getLat(), step.getStartLocation().getLng()));
+            }
+            if (step.getEndLocation() != null) {
+                points.add(new LatLng(step.getEndLocation().getLat(), step.getEndLocation().getLng()));
+            }
+        }
+
+        return downsample(points, MAX_POINTS_PER_STEP);
+    }
+
+    static List<LatLng> downsample(List<LatLng> points, int max) {
+        if (points.size() <= max) {
+            return points;
+        }
+        List<LatLng> out = new ArrayList<>(max);
+        double step = (points.size() - 1) / (double) (max - 1);
+        for (int i = 0; i < max; i++) {
+            out.add(points.get((int) Math.round(i * step)));
+        }
+        return out;
+    }
 }
-
-

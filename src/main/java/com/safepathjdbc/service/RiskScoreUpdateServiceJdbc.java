@@ -1,46 +1,72 @@
 package com.safepathjdbc.service;
 
+import com.safepathjdbc.config.AppConfig;
+import com.safepathjdbc.dto.TaskStatusResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.Iterator;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-
-import com.safepathjdbc.dto.TaskStatusResponse;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * JDBC version of risk score update service: call Python script via ProcessBuilder.
+ * Runs the Python segment-risk clustering script as a bounded background job.
+ * Single shared instance via {@link com.safepathjdbc.config.AppContext}.
  */
 public class RiskScoreUpdateServiceJdbc {
 
+    private static final Logger log = LoggerFactory.getLogger(RiskScoreUpdateServiceJdbc.class);
+    private static final int MAX_RETAINED_TASKS = 50;
+
     private final ConcurrentMap<String, TaskStatusResponse> taskStatusMap = new ConcurrentHashMap<>();
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "safepath-risk-score");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
 
-    // 可以根据需要改成从配置文件读取
-    private final String pythonExecutable = "python";
-    private final String scriptRelativePath = "data-process-insert/segment_risk_clustering.py";
+    private final AppConfig config;
+    private final Runnable onSuccessRefresh;
+    private volatile LocalDateTime lastSuccessfulUpdateTime;
 
-    private volatile LocalDateTime lastSuccessfulUpdateTime = null;
+    public RiskScoreUpdateServiceJdbc(AppConfig config, Runnable onSuccessRefresh) {
+        this.config = config;
+        this.onSuccessRefresh = onSuccessRefresh == null ? () -> {} : onSuccessRefresh;
+    }
 
     public String triggerUpdate() {
-        // 简单保护：如果已有任务在跑，直接返回 null
         if (hasRunningTask()) {
             return null;
         }
-        return triggerUpdateForce();
+        return enqueue();
     }
 
     public String triggerUpdateForce() {
+        return enqueue();
+    }
+
+    private String enqueue() {
+        if (shuttingDown.get()) {
+            return null;
+        }
+        pruneOldTasks();
         String taskId = UUID.randomUUID().toString();
         TaskStatusResponse status = new TaskStatusResponse(taskId, TaskStatusResponse.TaskStatus.PENDING);
         status.setMessage("Task created, waiting to be executed...");
         status.setProgress(0);
         taskStatusMap.put(taskId, status);
-
         executor.submit(() -> executeUpdate(taskId));
         return taskId;
     }
@@ -48,7 +74,7 @@ public class RiskScoreUpdateServiceJdbc {
     public boolean hasRunningTask() {
         return taskStatusMap.values().stream().anyMatch(t ->
             t.getStatus() == TaskStatusResponse.TaskStatus.PENDING ||
-            t.getStatus() == TaskStatusResponse.TaskStatus.RUNNING
+                t.getStatus() == TaskStatusResponse.TaskStatus.RUNNING
         );
     }
 
@@ -71,6 +97,16 @@ public class RiskScoreUpdateServiceJdbc {
             .orElse(null);
     }
 
+    public void shutdown() {
+        shuttingDown.set(true);
+        executor.shutdownNow();
+        try {
+            executor.awaitTermination(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private void executeUpdate(String taskId) {
         TaskStatusResponse status = taskStatusMap.get(taskId);
         if (status == null) {
@@ -82,66 +118,96 @@ public class RiskScoreUpdateServiceJdbc {
         status.setProgress(10);
         status.setStartTime(LocalDateTime.now());
 
+        Process process = null;
         try {
             String scriptPath = resolveScriptPath();
-
-            ProcessBuilder pb = new ProcessBuilder(
-                pythonExecutable,
-                scriptPath
-            );
-
-            // working directory: project root directory (safepath-jdbc), script directory is placed in this directory
+            ProcessBuilder pb = new ProcessBuilder(config.pythonExecutable(), scriptPath);
             File projectRoot = new File(System.getProperty("user.dir"));
             if (projectRoot.isDirectory()) {
                 pb.directory(projectRoot);
             }
-
             pb.environment().put("PYTHONUNBUFFERED", "1");
             pb.redirectErrorStream(true);
 
-            Process process = pb.start();
-
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-            String line;
-            int progress = 10;
+            process = pb.start();
             StringBuilder output = new StringBuilder();
+            int progress = 10;
 
-            while ((line = reader.readLine()) != null) {
-                output.append(line).append('\n');
-                if (progress < 90) {
-                    progress += 5;
-                    status.setProgress(progress);
-                    status.setMessage("Processing: " + line);
+            try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    output.append(line).append('\n');
+                    if (progress < 90) {
+                        progress += 5;
+                        status.setProgress(progress);
+                        status.setMessage("Processing: " + truncate(line, 200));
+                    }
                 }
             }
 
-            int exitCode = process.waitFor();
+            boolean finished = process.waitFor(config.riskProcessTimeoutSeconds(), TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                status.setStatus(TaskStatusResponse.TaskStatus.FAILED);
+                status.setMessage("Script timed out after " + config.riskProcessTimeoutSeconds() + "s");
+                status.setErrorMessage("timeout");
+                status.setEndTime(LocalDateTime.now());
+                return;
+            }
+
+            int exitCode = process.exitValue();
             if (exitCode == 0) {
                 status.setStatus(TaskStatusResponse.TaskStatus.COMPLETED);
                 status.setMessage("Risk score update completed!");
                 status.setProgress(100);
                 status.setEndTime(LocalDateTime.now());
                 lastSuccessfulUpdateTime = LocalDateTime.now();
+                try {
+                    onSuccessRefresh.run();
+                } catch (Exception refreshEx) {
+                    log.warn("Post-ETL index refresh failed: {}", refreshEx.getMessage());
+                }
             } else {
                 status.setStatus(TaskStatusResponse.TaskStatus.FAILED);
                 status.setMessage("Script execution failed, exit code: " + exitCode);
-                status.setErrorMessage(output.toString());
+                status.setErrorMessage(truncate(output.toString(), 4000));
                 status.setEndTime(LocalDateTime.now());
             }
         } catch (Exception e) {
+            log.error("Risk score update failed", e);
             status.setStatus(TaskStatusResponse.TaskStatus.FAILED);
-            status.setMessage("Execution error: " + e.getMessage());
-            status.setErrorMessage(e.getClass().getName() + ": " + e.getMessage());
+            status.setMessage("Execution error");
+            status.setErrorMessage(e.getClass().getSimpleName());
             status.setEndTime(LocalDateTime.now());
+        } finally {
+            if (process != null && process.isAlive()) {
+                process.destroyForcibly();
+            }
         }
     }
 
     private String resolveScriptPath() {
-        // The script is now located in the data-process-insert/ directory under the project root
         File projectRoot = new File(System.getProperty("user.dir"));
-        File script = new File(projectRoot, scriptRelativePath);
-        return script.getAbsolutePath();
+        return new File(projectRoot, config.riskScriptRelativePath()).getAbsolutePath();
+    }
+
+    private void pruneOldTasks() {
+        if (taskStatusMap.size() < MAX_RETAINED_TASKS) {
+            return;
+        }
+        Iterator<Map.Entry<String, TaskStatusResponse>> it = taskStatusMap.entrySet().iterator();
+        while (it.hasNext() && taskStatusMap.size() >= MAX_RETAINED_TASKS) {
+            Map.Entry<String, TaskStatusResponse> e = it.next();
+            TaskStatusResponse.TaskStatus s = e.getValue().getStatus();
+            if (s == TaskStatusResponse.TaskStatus.COMPLETED || s == TaskStatusResponse.TaskStatus.FAILED) {
+                it.remove();
+            }
+        }
+    }
+
+    private static String truncate(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max) + "...";
     }
 }
-
-

@@ -1,311 +1,199 @@
 package com.safepathjdbc.util;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.sql.DataSource;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 
-public class DatabaseInitializer {
+/**
+ * Idempotent schema bootstrap from classpath SQL.
+ */
+public final class DatabaseInitializer {
+
+    private static final Logger log = LoggerFactory.getLogger(DatabaseInitializer.class);
+    private static final Object LOCK = new Object();
     private static volatile boolean initialized = false;
-    private static final Object lock = new Object();
+
+    private static final String[] REQUIRED_TABLES = {
+        "users", "crime_reports", "street_segments", "street_segment_risk", "user_alerts"
+    };
+
+    private DatabaseInitializer() {}
 
     public static void initializeIfNeeded() throws SQLException {
+        initializeIfNeeded(ConnectionManager.getDataSource());
+    }
+
+    public static void initializeIfNeeded(DataSource dataSource) throws SQLException {
         if (initialized) {
             return;
         }
-
-        synchronized (lock) {
+        synchronized (LOCK) {
             if (initialized) {
                 return;
             }
-
-            try (Connection conn = ConnectionManager.getConnection()) {
-                System.out.println("DatabaseInitializer: Checking if users table exists...");
-                System.out.println("DatabaseInitializer: Connected to database");
-                
-                // Check if users table exists - use direct query method as it's more reliable
-                boolean tableExists = false;
-                try (java.sql.Statement stmt = conn.createStatement()) {
-                    try {
-                        // Try to query the table - this is the most reliable way to check
-                        java.sql.ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM users");
-                        if (rs.next()) {
-                            int count = rs.getInt(1);
-                            tableExists = true;
-                            System.out.println("DatabaseInitializer: ✓ users table exists with " + count + " row(s)");
-                        }
-                    } catch (SQLException e) {
-                        // Check error code - different codes for different databases
-                        int errorCode = e.getErrorCode();
-                        String errorMsg = e.getMessage();
-                        String sqlState = e.getSQLState();
-                        
-                        // MySQL error code 1146 = Table doesn't exist
-                        // H2 error code 42104 = Table doesn't exist
-                        // SQLState 42S02 = Base table or view not found (standard SQL)
-                        boolean tableNotFound = (errorCode == 1146) || // MySQL
-                                               (errorCode == 42104) || // H2
-                                               ("42S02".equals(sqlState)) || // Standard SQL
-                                               (errorMsg != null && (
-                                                   errorMsg.toLowerCase().contains("table") && 
-                                                   (errorMsg.toLowerCase().contains("doesn't exist") ||
-                                                    errorMsg.toLowerCase().contains("does not exist") ||
-                                                    errorMsg.toLowerCase().contains("not found"))
-                                               ));
-                        
-                        if (tableNotFound) {
-                            tableExists = false;
-                            System.out.println("DatabaseInitializer: ✗ users table does NOT exist (error code: " + errorCode + ", SQLState: " + sqlState + ")");
-                        } else {
-                            // Other error - log it but assume table doesn't exist
-                            System.err.println("DatabaseInitializer: Unexpected error checking table:");
-                            System.err.println("  Error code: " + errorCode);
-                            System.err.println("  SQLState: " + sqlState);
-                            System.err.println("  Message: " + errorMsg);
-                            tableExists = false;
-                        }
-                    }
-                }
-                
-                if (!tableExists) {
-                    // Tables don't exist, initialize schema
-                    System.out.println("DatabaseInitializer: Database is empty. Initializing schema...");
-                    
-                    // Try to execute full script first
-                    boolean scriptSuccess = false;
-                    try {
-                        executeInitScript(conn);
-                        scriptSuccess = true;
-                        System.out.println("DatabaseInitializer: Schema initialization from script completed.");
-                    } catch (SQLException e) {
-                        System.err.println("DatabaseInitializer: Script execution failed: " + e.getMessage());
-                        System.err.println("DatabaseInitializer: Falling back to direct table creation...");
-                    }
-                    
-                    // If script failed or didn't create all tables, create core tables directly
-                    if (!scriptSuccess) {
-                        try {
-                            createUsersTableDirectly(conn);
-                            System.out.println("DatabaseInitializer: Created core tables directly");
-                        } catch (SQLException e) {
-                            System.err.println("DatabaseInitializer: Direct table creation also failed: " + e.getMessage());
-                            throw new SQLException("Failed to create database tables. Please check database configuration.", e);
-                        }
-                    }
-                    
-                    // Verify that users table was created
-                    try (java.sql.Statement stmt = conn.createStatement()) {
-                        stmt.executeQuery("SELECT 1 FROM users LIMIT 1");
-                        System.out.println("DatabaseInitializer: Verification passed - users table is accessible");
-                    } catch (SQLException e) {
-                        System.err.println("DatabaseInitializer: CRITICAL - Verification failed after initialization!");
-                        System.err.println("Error: " + e.getMessage());
-                        System.err.println("Error code: " + e.getErrorCode());
-                        throw new SQLException("Table creation verification failed. Users table is not accessible.", e);
-                    }
+            try (Connection conn = dataSource.getConnection()) {
+                if (!tableExists(conn, "users")) {
+                    log.info("Initializing schema from classpath script...");
+                    executeInitScript(conn);
                 } else {
-                    System.out.println("DatabaseInitializer: Database tables already exist. Skipping initialization.");
+                    log.info("Core tables present; ensuring street_segment_risk exists...");
+                    ensureStreetSegmentRisk(conn);
                 }
-                
+                warnMissingOptionalTables(conn);
+                if (!tableExists(conn, "users")) {
+                    throw new SQLException("users table missing after initialization");
+                }
                 initialized = true;
-            } catch (Exception e) {
-                System.err.println("DatabaseInitializer: Error initializing database: " + e.getMessage());
-                e.printStackTrace();
-                initialized = false; // Reset flag so we can retry
-                throw new SQLException("Failed to initialize database: " + e.getMessage(), e);
+                log.info("Database schema initialization complete");
+            } catch (SQLException e) {
+                initialized = false;
+                throw e;
             }
         }
     }
-    
-    private static void createUsersTableDirectly(Connection conn) throws SQLException {
-        try (Statement stmt = conn.createStatement()) {
-            // Create users table
-            String usersSql = "CREATE TABLE IF NOT EXISTS users (" +
-                             "user_id INT AUTO_INCREMENT PRIMARY KEY, " +
-                             "email VARCHAR(255) NOT NULL UNIQUE, " +
-                             "password_hash VARCHAR(255) NOT NULL, " +
-                             "created_at DATETIME DEFAULT CURRENT_TIMESTAMP" +
-                             ")";
-            stmt.execute(usersSql);
-            System.out.println("DatabaseInitializer: Created users table");
-            
-            // Create crime_reports table
-            String crimeReportsSql = "CREATE TABLE IF NOT EXISTS crime_reports (" +
-                                    "report_number VARCHAR(50) PRIMARY KEY, " +
-                                    "report_datetime DATETIME, " +
-                                    "precinct VARCHAR(100), " +
-                                    "sector VARCHAR(10), " +
-                                    "beat VARCHAR(10), " +
-                                    "mcpp_neighborhood VARCHAR(100), " +
-                                    "blurred_address VARCHAR(255), " +
-                                    "blurred_latitude DOUBLE, " +
-                                    "blurred_longitude DOUBLE" +
-                                    ")";
-            stmt.execute(crimeReportsSql);
-            System.out.println("DatabaseInitializer: Created crime_reports table");
-            
-            // Create user_alerts table
-            String userAlertsSql = "CREATE TABLE IF NOT EXISTS user_alerts (" +
-                                  "alert_id INT AUTO_INCREMENT PRIMARY KEY, " +
-                                  "user_id INT NOT NULL, " +
-                                  "radius_m INT, " +
-                                  "center_lat DOUBLE, " +
-                                  "center_lon DOUBLE, " +
-                                  "crime_type_filter VARCHAR(100), " +
-                                  "active_flag BOOLEAN DEFAULT TRUE, " +
-                                  "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, " +
-                                  "updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, " +
-                                  "FOREIGN KEY (user_id) REFERENCES users(user_id)" +
-                                  ")";
-            stmt.execute(userAlertsSql);
-            System.out.println("DatabaseInitializer: Created user_alerts table");
+
+    /** Package-visible for tests. */
+    static void resetForTests() {
+        initialized = false;
+    }
+
+    private static void ensureStreetSegmentRisk(Connection conn) throws SQLException {
+        if (tableExists(conn, "street_segment_risk")) {
+            return;
         }
+        if (!tableExists(conn, "street_segments")) {
+            log.warn("street_segments missing — cannot create street_segment_risk yet");
+            return;
+        }
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute(
+                "CREATE TABLE IF NOT EXISTS street_segment_risk (" +
+                    "unitid VARCHAR(50) PRIMARY KEY, " +
+                    "cluster_id INT NOT NULL, " +
+                    "risk_label VARCHAR(10) NOT NULL, " +
+                    "risk_score DOUBLE NOT NULL, " +
+                    "incident_density DOUBLE, " +
+                    "night_fraction DOUBLE, " +
+                    "last_90d_incidents INT, " +
+                    "model_version VARCHAR(20), " +
+                    "override_reason VARCHAR(255), " +
+                    "updated_at DATETIME NOT NULL, " +
+                    "FOREIGN KEY (unitid) REFERENCES street_segments(unitid) " +
+                    "ON UPDATE CASCADE ON DELETE CASCADE" +
+                    ")"
+            );
+            try {
+                stmt.execute("CREATE INDEX idx_street_segments_mid ON street_segments (gis_mid_x, gis_mid_y)");
+            } catch (SQLException ignored) {
+                // index may already exist
+            }
+            log.info("Created missing street_segment_risk table");
+        }
+    }
+
+    private static void warnMissingOptionalTables(Connection conn) {
+        for (String table : REQUIRED_TABLES) {
+            if (!tableExists(conn, table)) {
+                log.warn("Expected table '{}' is missing — some features may be unavailable", table);
+            }
+        }
+    }
+
+    private static boolean tableExists(Connection conn, String table) {
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT 1 FROM " + table + " WHERE 1=0")) {
+            return true;
+        } catch (SQLException e) {
+            return isTableMissing(e);
+        }
+    }
+
+    private static boolean isTableMissing(SQLException e) {
+        int errorCode = e.getErrorCode();
+        String sqlState = e.getSQLState();
+        String msg = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
+        return errorCode == 1146
+            || errorCode == 42104
+            || "42S02".equals(sqlState)
+            || (msg.contains("table") && (msg.contains("doesn't exist") || msg.contains("does not exist") || msg.contains("not found")));
     }
 
     private static void executeInitScript(Connection conn) throws SQLException {
         InputStream is = DatabaseInitializer.class.getClassLoader()
-                .getResourceAsStream("init_schema_if_not_exists.sql");
-        
+            .getResourceAsStream("init_schema_if_not_exists.sql");
         if (is == null) {
             throw new SQLException("Cannot find init_schema_if_not_exists.sql in classpath");
         }
 
-        System.out.println("DatabaseInitializer: Loading SQL script from classpath...");
-        
-        try {
-            // Read script line by line, build statements
-            java.util.List<String> statements = new java.util.ArrayList<>();
-            StringBuilder currentStatement = new StringBuilder();
-            
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(is, "UTF-8"))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    String trimmed = line.trim();
-                    
-                    // Skip empty lines and comments
-                    if (trimmed.isEmpty() || trimmed.startsWith("--")) {
+        List<String> statements = parseStatements(is);
+        log.info("Executing {} SQL statements from init script", statements.size());
+
+        try (Statement stmt = conn.createStatement()) {
+            for (String sql : statements) {
+                try {
+                    stmt.execute(sql);
+                } catch (SQLException e) {
+                    String upper = e.getMessage() == null ? "" : e.getMessage().toUpperCase();
+                    if (upper.contains("ALREADY EXISTS") || upper.contains("DUPLICATE")
+                        || upper.contains("EXISTS")) {
                         continue;
                     }
-                    
-                    currentStatement.append(line).append(" ");
-                    
-                    // If line ends with semicolon, we have a complete statement
-                    if (trimmed.endsWith(";")) {
-                        String stmt = currentStatement.toString().trim();
-                        // Remove trailing semicolon
-                        if (stmt.endsWith(";")) {
-                            stmt = stmt.substring(0, stmt.length() - 1).trim();
-                        }
-                        if (!stmt.isEmpty()) {
-                            statements.add(stmt);
-                        }
-                        currentStatement.setLength(0);
+                    // Index create may fail on some dialects if already present
+                    if (sql.toUpperCase().contains("CREATE INDEX") && upper.contains("EXISTS")) {
+                        continue;
                     }
+                    log.error("SQL failed: {}", sql.substring(0, Math.min(120, sql.length())));
+                    throw e;
                 }
-                
-                // Add any remaining statement
-                if (currentStatement.length() > 0) {
-                    String stmt = currentStatement.toString().trim();
+            }
+        }
+    }
+
+    private static List<String> parseStatements(InputStream is) throws SQLException {
+        List<String> statements = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("--")) {
+                    continue;
+                }
+                current.append(line).append(' ');
+                if (trimmed.endsWith(";")) {
+                    String stmt = current.toString().trim();
                     if (stmt.endsWith(";")) {
                         stmt = stmt.substring(0, stmt.length() - 1).trim();
                     }
                     if (!stmt.isEmpty()) {
                         statements.add(stmt);
                     }
+                    current.setLength(0);
                 }
             }
-            
-            System.out.println("DatabaseInitializer: Found " + statements.size() + " SQL statements to execute");
-            
-            // Execute each statement
-            try (Statement stmt = conn.createStatement()) {
-                int executedCount = 0;
-                for (String sql : statements) {
-                    sql = sql.trim();
-                    if (sql.isEmpty()) {
-                        continue;
-                    }
-                    
-                    try {
-                        // Extract table name for logging
-                        String tableName = "unknown";
-                        String upperSql = sql.toUpperCase();
-                        if (upperSql.contains("CREATE TABLE")) {
-                            // Find CREATE TABLE [IF NOT EXISTS] table_name
-                            int createIdx = upperSql.indexOf("CREATE TABLE");
-                            int start = createIdx + 12; // After "CREATE TABLE"
-                            // Skip "IF NOT EXISTS" if present
-                            String afterCreate = sql.substring(start).trim();
-                            if (afterCreate.toUpperCase().startsWith("IF NOT EXISTS")) {
-                                start = sql.toUpperCase().indexOf("IF NOT EXISTS", start) + 13;
-                            }
-                            // Find the table name (up to opening parenthesis or space)
-                            String rest = sql.substring(start).trim();
-                            int spaceIdx = rest.indexOf(' ');
-                            int parenIdx = rest.indexOf('(');
-                            int end = (parenIdx > 0 && parenIdx < spaceIdx) ? parenIdx : 
-                                      (spaceIdx > 0 ? spaceIdx : parenIdx > 0 ? parenIdx : rest.length());
-                            if (end > 0) {
-                                tableName = rest.substring(0, end).trim();
-                            }
-                        }
-                        
-                        System.out.println("DatabaseInitializer: Executing CREATE TABLE for: " + tableName);
-                        stmt.execute(sql);
-                        executedCount++;
-                        System.out.println("DatabaseInitializer: Successfully created table: " + tableName);
-                    } catch (SQLException e) {
-                        String errorMsg = e.getMessage();
-                        if (errorMsg != null) {
-                            String upperMsg = errorMsg.toUpperCase();
-                            // Ignore "table already exists" - this is expected with IF NOT EXISTS
-                            if (upperMsg.contains("ALREADY EXISTS") || upperMsg.contains("DUPLICATE")) {
-                                System.out.println("DatabaseInitializer: Table already exists (expected)");
-                                executedCount++;
-                            } else {
-                                System.err.println("DatabaseInitializer: SQL Error executing statement:");
-                                System.err.println("  Error: " + errorMsg);
-                                System.err.println("  SQL: " + sql.substring(0, Math.min(150, sql.length())));
-                                // For foreign key errors, log but continue (tables created in order)
-                                if (upperMsg.contains("REFERENCE") || upperMsg.contains("FOREIGN KEY")) {
-                                    System.err.println("  (Foreign key error - may be due to table creation order, continuing...)");
-                                } else {
-                                    // For other errors, throw exception
-                                    throw new SQLException("Failed to execute SQL: " + errorMsg + "\nSQL: " + sql.substring(0, Math.min(200, sql.length())), e);
-                                }
-                            }
-                        } else {
-                            throw e;
-                        }
-                    }
+            if (current.length() > 0) {
+                String stmt = current.toString().trim();
+                if (stmt.endsWith(";")) {
+                    stmt = stmt.substring(0, stmt.length() - 1).trim();
                 }
-                System.out.println("DatabaseInitializer: Executed " + executedCount + " statements successfully");
-            }
-            
-            // Verify users table was created
-            System.out.println("DatabaseInitializer: Verifying users table...");
-            try (Statement stmt = conn.createStatement();
-                 ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM users")) {
-                if (rs.next()) {
-                    System.out.println("DatabaseInitializer: Verification successful - users table exists and is accessible");
+                if (!stmt.isEmpty()) {
+                    statements.add(stmt);
                 }
-            } catch (SQLException e) {
-                System.err.println("DatabaseInitializer: CRITICAL - Verification failed!");
-                System.err.println("  Error: " + e.getMessage());
-                System.err.println("  Error code: " + e.getErrorCode());
-                throw new SQLException("Users table verification failed after initialization. Table may not have been created properly.", e);
             }
         } catch (Exception e) {
-            System.err.println("DatabaseInitializer: Exception in executeInitScript: " + e.getMessage());
-            e.printStackTrace();
-            if (e instanceof SQLException) {
-                throw (SQLException) e;
-            }
-            throw new SQLException("Failed to execute initialization script: " + e.getMessage(), e);
+            throw new SQLException("Failed to parse init script: " + e.getMessage(), e);
         }
+        return statements;
     }
 }
-

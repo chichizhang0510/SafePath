@@ -51,6 +51,8 @@ public class SpdCrimeEtlProcessor implements EtlProcessor {
                  PreparedStatement psReportOffense = conn.prepareStatement(insertReportOffenseSql)) {
                 
                 conn.setAutoCommit(false);
+                boolean ok = false;
+                try {
                 
                 int batchSize = 0;
                 
@@ -153,11 +155,22 @@ public class SpdCrimeEtlProcessor implements EtlProcessor {
                     psOffenseType.executeBatch();
                     int[] reportResults = psReport.executeBatch();
                     for (int r : reportResults) if (r > 0 || r == -2) insertedReports++;
-                    
+
                     int[] offenseResults = psReportOffense.executeBatch();
                     for (int r : offenseResults) if (r > 0 || r == -2) insertedOffenses++;
-                    
+
                     conn.commit();
+                }
+                    ok = true;
+                } catch (Exception ex) {
+                    try { conn.rollback(); } catch (Exception ignore) {}
+                    throw ex;
+                } finally {
+                    if (!ok) {
+                        try { conn.rollback(); } catch (Exception ignore) {}
+                    } else {
+                        try { conn.setAutoCommit(true); } catch (Exception ignore) {}
+                    }
                 }
             }
         }

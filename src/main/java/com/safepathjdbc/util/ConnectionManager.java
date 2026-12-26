@@ -1,54 +1,46 @@
 package com.safepathjdbc.util;
 
-import java.io.InputStream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
-import java.util.Properties;
 
-public class ConnectionManager {
-    private static String url;
-    private static String username;
-    private static String password;
+/**
+ * Thin accessor over the application {@link DataSource}.
+ * Prefer injecting {@link DataSource} into repositories; this remains for
+ * legacy ETL/call sites that still use the static helper.
+ */
+public final class ConnectionManager {
 
-    static {
-        try (InputStream in = ConnectionManager.class.getClassLoader().getResourceAsStream("application.properties")) {
-            if (in == null) {
-                throw new RuntimeException("application.properties not found on classpath");
-            }
+    private static final Logger log = LoggerFactory.getLogger(ConnectionManager.class);
+    private static volatile DataSource dataSource;
 
-            Properties props = new Properties();
-            props.load(in);
+    private ConnectionManager() {}
 
-            url = props.getProperty("jdbc.url");
-            username = props.getProperty("jdbc.username");
-            password = props.getProperty("jdbc.password");
+    public static void bind(DataSource ds) {
+        dataSource = ds;
+        log.info("ConnectionManager bound to DataSource");
+    }
 
-            System.out.println("========================================");
-            System.out.println("MySQL ConnectionManager loading config:");
-            System.out.println("URL: " + url);
-            System.out.println("Username: " + username);
-
-            // Load MySQL driver
-            try {
-                Class.forName("com.mysql.cj.jdbc.Driver");
-                System.out.println("MySQL Driver loaded successfully");
-            } catch (ClassNotFoundException e) {
-                throw new RuntimeException("MySQL Driver not found", e);
-            }
-
-            System.out.println("========================================");
-        } catch (Exception e) {
-            System.err.println("ConnectionManager: FAILED to load MySQL configuration");
-            e.printStackTrace();
-            throw new RuntimeException("Failed to load DB config: " + e.getMessage(), e);
-        }
+    public static void unbind() {
+        dataSource = null;
     }
 
     public static Connection getConnection() throws SQLException {
-        System.out.println("Connecting to MySQL...");
-        Connection conn = DriverManager.getConnection(url, username, password);
-        System.out.println("MySQL connection established successfully");
-        return conn;
+        DataSource ds = dataSource;
+        if (ds == null) {
+            throw new SQLException("DataSource not initialized — application bootstrap has not run");
+        }
+        return ds.getConnection();
+    }
+
+    public static DataSource getDataSource() {
+        DataSource ds = dataSource;
+        if (ds == null) {
+            throw new IllegalStateException("DataSource not initialized");
+        }
+        return ds;
     }
 }

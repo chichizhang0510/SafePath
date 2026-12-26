@@ -34,6 +34,8 @@ public class RealTimeEtlProcessor implements EtlProcessor {
                  PreparedStatement ps = conn.prepareStatement(sql)) {
                 
                 conn.setAutoCommit(false);
+                boolean ok = false;
+                try {
                 
                 int batchSize = 0;
                 
@@ -105,6 +107,17 @@ public class RealTimeEtlProcessor implements EtlProcessor {
                         }
                     }
                     conn.commit();
+                }
+                    ok = true;
+                } catch (Exception ex) {
+                    try { conn.rollback(); } catch (Exception ignore) {}
+                    throw ex;
+                } finally {
+                    if (!ok) {
+                        try { conn.rollback(); } catch (Exception ignore) {}
+                    } else {
+                        try { conn.setAutoCommit(true); } catch (Exception ignore) {}
+                    }
                 }
             }
         }

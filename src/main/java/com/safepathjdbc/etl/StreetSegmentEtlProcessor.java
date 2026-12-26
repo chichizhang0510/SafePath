@@ -31,6 +31,8 @@ public class StreetSegmentEtlProcessor implements EtlProcessor {
                  PreparedStatement ps = conn.prepareStatement(insertSegmentSql)) {
                 
                 conn.setAutoCommit(false);
+                boolean ok = false;
+                try {
                 int batchSize = 0;
                 
                 while ((nextRecord = csvReader.readNext()) != null) {
@@ -123,6 +125,17 @@ public class StreetSegmentEtlProcessor implements EtlProcessor {
                         }
                     }
                     conn.commit();
+                }
+                    ok = true;
+                } catch (Exception ex) {
+                    try { conn.rollback(); } catch (Exception ignore) {}
+                    throw ex;
+                } finally {
+                    if (!ok) {
+                        try { conn.rollback(); } catch (Exception ignore) {}
+                    } else {
+                        try { conn.setAutoCommit(true); } catch (Exception ignore) {}
+                    }
                 }
             }
         }
