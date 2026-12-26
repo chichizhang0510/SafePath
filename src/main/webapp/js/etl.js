@@ -215,9 +215,19 @@ function showErrorResult(result) {
     stats.innerHTML = `
         <div class="etl-stat-row">
             <span class="etl-stat-label">Error Message</span>
-            <span class="etl-stat-value error">${result.error || 'Unknown error'}</span>
+            <span class="etl-stat-value error">${escapeHtml(result.error || 'Unknown error')}</span>
         </div>
     `;
+}
+
+function escapeHtml(value) {
+    if (value == null) return "";
+    return String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
 }
 
 function getDataTypeName(dataType) {

@@ -1,54 +1,83 @@
 package com.safepathjdbc.util;
 
-import java.io.InputStream;
-import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.SQLException;
-import java.util.Properties;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
 
-public class ConnectionManager {
-    private static String url;
-    private static String username;
-    private static String password;
+import java.sql.Connection;
+import java.sql.SQLException;
+
+/**
+ * Pooled JDBC access. Callers must close connections with try-with-resources;
+ * close() returns the connection to the pool.
+ */
+public final class ConnectionManager {
+    private static final Object LOCK = new Object();
+    private static volatile HikariDataSource dataSource;
 
     static {
-        try (InputStream in = ConnectionManager.class.getClassLoader().getResourceAsStream("application.properties")) {
-            if (in == null) {
-                throw new RuntimeException("application.properties not found on classpath");
+        Runtime.getRuntime().addShutdownHook(new Thread(ConnectionManager::shutdown, "safepath-pool-shutdown"));
+    }
+
+    private ConnectionManager() {}
+
+    public static Connection getConnection() throws SQLException {
+        return dataSource().getConnection();
+    }
+
+    public static HikariDataSource dataSource() {
+        HikariDataSource current = dataSource;
+        if (current != null && !current.isClosed()) {
+            return current;
+        }
+        synchronized (LOCK) {
+            if (dataSource == null || dataSource.isClosed()) {
+                dataSource = createDataSource();
             }
-
-            Properties props = new Properties();
-            props.load(in);
-
-            url = props.getProperty("jdbc.url");
-            username = props.getProperty("jdbc.username");
-            password = props.getProperty("jdbc.password");
-
-            System.out.println("========================================");
-            System.out.println("MySQL ConnectionManager loading config:");
-            System.out.println("URL: " + url);
-            System.out.println("Username: " + username);
-
-            // Load MySQL driver
-            try {
-                Class.forName("com.mysql.cj.jdbc.Driver");
-                System.out.println("MySQL Driver loaded successfully");
-            } catch (ClassNotFoundException e) {
-                throw new RuntimeException("MySQL Driver not found", e);
-            }
-
-            System.out.println("========================================");
-        } catch (Exception e) {
-            System.err.println("ConnectionManager: FAILED to load MySQL configuration");
-            e.printStackTrace();
-            throw new RuntimeException("Failed to load DB config: " + e.getMessage(), e);
+            return dataSource;
         }
     }
 
-    public static Connection getConnection() throws SQLException {
-        System.out.println("Connecting to MySQL...");
-        Connection conn = DriverManager.getConnection(url, username, password);
-        System.out.println("MySQL connection established successfully");
-        return conn;
+    public static void shutdown() {
+        synchronized (LOCK) {
+            if (dataSource != null && !dataSource.isClosed()) {
+                dataSource.close();
+            }
+            dataSource = null;
+        }
+    }
+
+    /**
+     * Recreate the pool after test configuration changes.
+     */
+    public static void resetForTests() {
+        shutdown();
+    }
+
+    private static HikariDataSource createDataSource() {
+        AppConfig.validateForRuntime();
+
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl(AppConfig.jdbcUrl());
+        config.setUsername(AppConfig.jdbcUsername() == null ? "" : AppConfig.jdbcUsername());
+        config.setPassword(AppConfig.jdbcPassword());
+        config.setMaximumPoolSize(AppConfig.poolMaxSize());
+        config.setMinimumIdle(Math.min(AppConfig.poolMinIdle(), AppConfig.poolMaxSize()));
+        config.setConnectionTimeout(AppConfig.poolConnectionTimeoutMs());
+        config.setIdleTimeout(AppConfig.poolIdleTimeoutMs());
+        config.setMaxLifetime(AppConfig.poolMaxLifetimeMs());
+        config.setPoolName("safepath-pool");
+        config.setAutoCommit(true);
+        config.setLeakDetectionThreshold(30_000);
+
+        if (AppConfig.isH2()) {
+            config.setDriverClassName("org.h2.Driver");
+        } else {
+            config.setDriverClassName("com.mysql.cj.jdbc.Driver");
+            config.addDataSourceProperty("cachePrepStmts", "true");
+            config.addDataSourceProperty("prepStmtCacheSize", "250");
+            config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
+        }
+
+        return new HikariDataSource(config);
     }
 }

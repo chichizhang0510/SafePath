@@ -32,6 +32,22 @@ export function getAllCachedCrimes() {
     return cachedCrimes;
 }
 
+export function escapeHtml(value) {
+    if (value == null) return "";
+    return String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function normalizeCrimeList(payload) {
+    if (Array.isArray(payload)) return payload;
+    if (payload && Array.isArray(payload.crimes)) return payload.crimes;
+    return [];
+}
+
 export function getRemainingCrimeCount() {
     return Math.max(0, cachedCrimes.length - currentOffset);
 }
@@ -110,10 +126,16 @@ export async function loadCrimeTypes() {
         crimeTypes.forEach(type => {
             const optionDiv = document.createElement('div');
             optionDiv.className = 'dropdown-option';
-            optionDiv.innerHTML = `
-                <input type="checkbox" id="type-${type.replace(/\s+/g, '-').toLowerCase()}" value="${type}">
-                <label for="type-${type.replace(/\s+/g, '-').toLowerCase()}">${type}</label>
-            `;
+            const safeId = `type-${String(type).replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase()}`;
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.id = safeId;
+            input.value = type;
+            const label = document.createElement('label');
+            label.htmlFor = safeId;
+            label.textContent = type;
+            optionDiv.appendChild(input);
+            optionDiv.appendChild(label);
             dropdownContent.appendChild(optionDiv);
         });
 
@@ -126,7 +148,7 @@ export async function loadCrimeTypes() {
         const dropdownContent = document.getElementById('type-dropdown-content');
         dropdownContent.innerHTML = `
             <div class="dropdown-loading" style="color: #dc3545;">
-                Error: ${error.message}<br>
+                Error: ${escapeHtml(error.message)}<br>
                 Check browser console for details
             </div>
         `;
@@ -174,11 +196,10 @@ async function reloadCrimeData() {
         );
         
         // Re-render list and markers
-        if (result && result.crimes) {
-            renderCrimeList(result.crimes, false);
-            addCrimeMarkers(result.crimes, false);
-            console.log('✅ Crime data reloaded successfully:', result.crimes.length, 'crimes');
-        }
+        const crimes = Array.isArray(result) ? result : (result && Array.isArray(result.crimes) ? result.crimes : []);
+        renderCrimeList(crimes, false);
+        addCrimeMarkers(crimes, false);
+        console.log('✅ Crime data reloaded successfully:', crimes.length, 'crimes');
     } catch (error) {
         console.error('❌ Failed to reload crime data:', error);
     } finally {
@@ -251,14 +272,14 @@ export async function loadCrimeByRange(minLat, maxLat, minLon, maxLon, days = 18
             const errorText = await res.text();
             console.error("❌ Crime fetch error:", res.status, res.statusText);
             console.error("❌ Error response:", errorText);
-            return [];
+            return { crimes: [], total: 0 };
         }
         
         const responseData = await res.json();
         console.log("✅ Received response:", responseData);
         
-        // filter API return format: {count: 200, crimes: [...]}
-        const crimes = responseData.crimes || [];
+        // Accept both {count, crimes: [...]} and a raw [] payload
+        const crimes = normalizeCrimeList(responseData);
         
         console.log(`✅ Loaded ${crimes.length} crimes`);
         
@@ -515,7 +536,7 @@ function createCrimeCard(crime, index) {
     const offenseTypesHtml = crimeInfo.types && crimeInfo.types.length > 0 
         ? `<div class="offense-types">
              ${crimeInfo.types.slice(0, 3).map(type => 
-                 `<span class="offense-tag">${type}</span>`
+                 `<span class="offense-tag">${escapeHtml(type)}</span>`
              ).join('')}
              ${crimeInfo.types.length > 3 ? `<span class="offense-tag more">+${crimeInfo.types.length - 3} more</span>` : ''}
            </div>`
@@ -528,17 +549,24 @@ function createCrimeCard(crime, index) {
     const neighborhoodText = hasExplicitLocation
         ? (crime.neighborhood && crime.neighborhood !== '-' ? crime.neighborhood : '')
         : '';
+    const precinctText = crime.precinct && crime.precinct !== '-' && crime.precinct !== '-1.0'
+        ? `${crime.precinct} Precinct`
+        : 'Unknown Precinct';
+    const beatText = crime.beat && crime.beat !== '-' ? crime.beat : 'N/A';
+    const sectorText = crime.sector && crime.sector !== '-' ? crime.sector : 'N/A';
+    const latValue = Number(crime.latitude);
+    const lngValue = Number(crime.longitude);
 
     card.innerHTML = `
         <div class="crime-card-header">
-            <div class="crime-icon ${crimeInfo.severity}">
+            <div class="crime-icon ${escapeHtml(crimeInfo.severity)}">
                 ${crimeInfo.icon}
             </div>
             <div class="crime-header-info">
-                <h4 class="crime-title">${crimeInfo.title}</h4>
-                <span class="crime-time">${timeAgo}</span>
+                <h4 class="crime-title">${escapeHtml(crimeInfo.title)}</h4>
+                <span class="crime-time">${escapeHtml(timeAgo)}</span>
             </div>
-            <span class="severity-badge ${crimeInfo.severity}">${crimeInfo.severityLabel}</span>
+            <span class="severity-badge ${escapeHtml(crimeInfo.severity)}">${escapeHtml(crimeInfo.severityLabel)}</span>
         </div>
         
         ${offenseTypesHtml}
@@ -549,9 +577,9 @@ function createCrimeCard(crime, index) {
                 <div class="detail-content">
                     <span class="detail-label">Location</span>
                     <span class="detail-value">
-                        ${locationText}
+                        ${escapeHtml(locationText)}
                     </span>
-                    <span class="detail-sub">${neighborhoodText}</span>
+                    <span class="detail-sub">${escapeHtml(neighborhoodText)}</span>
                 </div>
             </div>
             
@@ -559,8 +587,8 @@ function createCrimeCard(crime, index) {
                 <span class="detail-icon">📅</span>
                 <div class="detail-content">
                     <span class="detail-label">Date & Time</span>
-                    <span class="detail-value">${timeInfo.date || 'Unknown date'}</span>
-                    <span class="detail-sub">${timeInfo.time || ''}</span>
+                    <span class="detail-value">${escapeHtml(timeInfo.date || 'Unknown date')}</span>
+                    <span class="detail-sub">${escapeHtml(timeInfo.time || '')}</span>
                 </div>
             </div>
             
@@ -568,8 +596,8 @@ function createCrimeCard(crime, index) {
                 <span class="detail-icon">🏢</span>
                 <div class="detail-content">
                     <span class="detail-label">Area</span>
-                    <span class="detail-value">${crime.precinct && crime.precinct !== '-' && crime.precinct !== '-1.0' ? crime.precinct + ' Precinct' : 'Unknown Precinct'}</span>
-                    <span class="detail-sub">Beat: ${crime.beat && crime.beat !== '-' ? crime.beat : 'N/A'} | Sector: ${crime.sector && crime.sector !== '-' ? crime.sector : 'N/A'}</span>
+                    <span class="detail-value">${escapeHtml(precinctText)}</span>
+                    <span class="detail-sub">Beat: ${escapeHtml(beatText)} | Sector: ${escapeHtml(sectorText)}</span>
                 </div>
             </div>
             
@@ -577,13 +605,13 @@ function createCrimeCard(crime, index) {
                 <span class="detail-icon">🔢</span>
                 <div class="detail-content">
                     <span class="detail-label">Report Number</span>
-                    <span class="detail-value report-number">${crime.reportNumber || 'N/A'}</span>
+                    <span class="detail-value report-number">${escapeHtml(crime.reportNumber || 'N/A')}</span>
                 </div>
             </div>
         </div>
         
         <div class="crime-card-footer">
-            <button class="card-action-btn view-on-map" data-lat="${crime.latitude}" data-lng="${crime.longitude}">
+            <button class="card-action-btn view-on-map" data-lat="${Number.isFinite(latValue) ? latValue : ""}" data-lng="${Number.isFinite(lngValue) ? lngValue : ""}">
                 <span>📍</span> View on Map
             </button>
             <button class="card-action-btn details-btn">
@@ -629,6 +657,7 @@ function createCrimeCard(crime, index) {
 // Render Sidebar - Beautiful Card Mode
 // =============================
 export function renderCrimeList(crimes, append = false, totalOverride = null) {
+    crimes = Array.isArray(crimes) ? crimes : [];
     console.log("🎨 renderCrimeList called with", crimes.length, "crimes, append:", append);
     
     const container = document.querySelector(".alert-list");
@@ -716,6 +745,7 @@ export function renderCrimeList(crimes, append = false, totalOverride = null) {
 // Render Markers
 // =============================
 export function addCrimeMarkers(crimes, append = false) {
+    crimes = Array.isArray(crimes) ? crimes : [];
     console.log("🔍 addCrimeMarkers called with", crimes.length, "crimes, append:", append);
     
     if (!window.map) {
@@ -755,11 +785,15 @@ export function addCrimeMarkers(crimes, append = false) {
             });
 
             const markerTime = formatCrimeTime(c.reportDatetime);
+            const offenseLabel = c.offenseType
+                || (Array.isArray(c.offenseTypes) && c.offenseTypes[0])
+                || c.crimeType
+                || 'Crime';
             const infoWindow = new google.maps.InfoWindow({
                 content: `
                     <div class="marker-info">
-                        <h4>${c.offenseType || 'Crime'}</h4>
-                        <p>${markerTime.date || ''} ${markerTime.time || ''}</p>
+                        <h4>${escapeHtml(offenseLabel)}</h4>
+                        <p>${escapeHtml(markerTime.date || '')} ${escapeHtml(markerTime.time || '')}</p>
                     </div>
                 `
             });

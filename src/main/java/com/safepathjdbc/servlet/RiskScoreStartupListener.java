@@ -1,46 +1,57 @@
 package com.safepathjdbc.servlet;
 
+import com.safepathjdbc.service.RiskScoreUpdateServiceJdbc;
+import com.safepathjdbc.util.AppConfig;
+import com.safepathjdbc.util.ConnectionManager;
+import com.safepathjdbc.util.DatabaseInitializer;
 import jakarta.servlet.ServletContextEvent;
 import jakarta.servlet.ServletContextListener;
 import jakarta.servlet.annotation.WebListener;
 
-import com.safepathjdbc.service.RiskScoreUpdateServiceJdbc;
-import com.safepathjdbc.util.DatabaseInitializer;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
- * Trigger risk score ETL script automatically once when the web application starts.
- *
- * This will:
- * 1) Ensure the database schema is initialized.
- * 2) Start a background task that runs the Python ETL to update street_segment_risk.
+ * Initializes schema, starts one shared risk-score job, and schedules refreshes.
  */
 @WebListener
 public class RiskScoreStartupListener implements ServletContextListener {
 
-    private RiskScoreUpdateServiceJdbc service;
+    private ScheduledExecutorService scheduler;
 
     @Override
     public void contextInitialized(ServletContextEvent sce) {
-        System.out.println("RiskScoreStartupListener: Web application starting, initializing database and triggering risk score update...");
         try {
-            // Ensure DB schema exists
             DatabaseInitializer.initializeIfNeeded();
-
-            // Trigger ETL once on startup (in background thread inside service)
-            service = new RiskScoreUpdateServiceJdbc();
-            String taskId = service.triggerUpdateForce();
+            RiskScoreUpdateServiceJdbc service = RiskScoreUpdateServiceJdbc.getInstance();
+            String taskId = service.triggerUpdate();
             System.out.println("RiskScoreStartupListener: Triggered risk score update taskId=" + taskId);
+
+            int hours = Math.max(1, AppConfig.etlScheduleHours());
+            scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "risk-score-scheduler");
+                t.setDaemon(true);
+                return t;
+            });
+            scheduler.scheduleAtFixedRate(() -> {
+                try {
+                    service.triggerUpdate();
+                } catch (Exception e) {
+                    System.err.println("Scheduled risk-score update failed: " + e.getMessage());
+                }
+            }, hours, hours, TimeUnit.HOURS);
         } catch (Exception e) {
-            System.err.println("RiskScoreStartupListener: Failed to trigger startup risk score update: " + e.getMessage());
-            e.printStackTrace();
+            System.err.println("RiskScoreStartupListener: Failed to initialize: " + e.getMessage());
         }
     }
 
     @Override
     public void contextDestroyed(ServletContextEvent sce) {
-        // nothing special; RiskScoreUpdateServiceJdbc uses an ExecutorService
-        // which will be cleaned up when the JVM shuts down with Jetty.
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+        }
+        RiskScoreUpdateServiceJdbc.getInstance().shutdown();
+        ConnectionManager.shutdown();
     }
 }
-
-

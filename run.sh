@@ -1,17 +1,28 @@
 #!/bin/bash
 
-# 设置 Java 环境
-export JAVA_HOME=/opt/homebrew/Cellar/openjdk@21/21.0.7/libexec/openjdk.jdk/Contents/Home
+# Load local secrets if present. Never commit .env.
+if [ -f .env ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . ./.env
+    set +a
+fi
 
-# 检查 Java
-if [ ! -d "$JAVA_HOME" ]; then
-    echo "❌ Java 21 未找到，尝试自动查找..."
-    JAVA_HOME=$(/usr/libexec/java_home -v 21 2>/dev/null)
-    if [ -z "$JAVA_HOME" ]; then
-        echo "❌ 请先安装 Java 21"
-        exit 1
+# Prefer an existing JAVA_HOME, then common install locations.
+if [ -z "$JAVA_HOME" ] || [ ! -d "$JAVA_HOME" ]; then
+    if [ -d /opt/homebrew/Cellar/openjdk@21/21.0.7/libexec/openjdk.jdk/Contents/Home ]; then
+        export JAVA_HOME=/opt/homebrew/Cellar/openjdk@21/21.0.7/libexec/openjdk.jdk/Contents/Home
+    elif [ -d /usr/lib/jvm/java-21-openjdk-amd64 ]; then
+        export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+    elif command -v /usr/libexec/java_home >/dev/null 2>&1; then
+        JAVA_HOME=$(/usr/libexec/java_home -v 21 2>/dev/null || true)
+        export JAVA_HOME
     fi
-    echo "✅ 找到 Java: $JAVA_HOME"
+fi
+
+if [ -z "$JAVA_HOME" ] || [ ! -d "$JAVA_HOME" ]; then
+    echo "Java 21 was not found. Set JAVA_HOME and retry."
+    exit 1
 fi
 
 # 检查 Maven

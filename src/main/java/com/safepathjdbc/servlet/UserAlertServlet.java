@@ -64,7 +64,9 @@ public class UserAlertServlet extends HttpServlet {
                 req.setAttribute("alerts", list);
             }
             req.getRequestDispatcher("/WEB-INF/jsp/userAlerts.jsp").forward(req, resp);
-        } catch (SQLException e) { throw new ServletException(e); }
+        } catch (SQLException e) {
+            throw new ServletException("Unable to load alerts");
+        }
     }
 
     @Override
@@ -103,6 +105,8 @@ public class UserAlertServlet extends HttpServlet {
                 dao.delete(Long.valueOf(req.getParameter("id")));
             }
             resp.sendRedirect(req.getContextPath()+"/alerts");
-        } catch (SQLException e) { throw new ServletException(e); }
+        } catch (SQLException e) {
+            throw new ServletException("Unable to update alerts");
+        }
     }
 }

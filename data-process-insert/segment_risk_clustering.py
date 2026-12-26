@@ -23,6 +23,8 @@ from sklearn.neighbors import BallTree
 from sklearn.preprocessing import StandardScaler
 from dotenv import load_dotenv
 
+from coords import convert_midpoints_to_wgs84, looks_like_wgs84, to_wgs84
+
 # import the unified config loader
 try:
     from config_loader import get_db_config
@@ -65,32 +67,27 @@ class DbConfig:
         if USE_UNIFIED_CONFIG:
             config = get_db_config()
             password = config.get("DB_PASSWORD")
-            if not password:
-                raise ValueError(
-                    "DB_PASSWORD must be set in db.properties file or environment variable. "
-                    "Please create db.properties in the project root with db.password=your_password"
-                )
+            if password is None:
+                password = ""
             return cls(
                 host=config.get("DB_HOST", "localhost"),
                 port=int(config.get("DB_PORT", "3306")),
                 user=config.get("DB_USER", "root"),
                 password=password,
-                database=config.get("DB_NAME", "safepath"),
+                database=config.get("DB_NAME", "SafePath"),
             )
         else:
-            # Fallback to original dotenv method
+            # Fallback to original dotenv method. Empty passwords are allowed
+            # for local MySQL sockets; still read DB_PASSWORD when present.
             password = os.getenv("DB_PASSWORD")
-            if not password:
-                raise ValueError(
-                    "DB_PASSWORD must be set in .env file or environment variable. "
-                    "Please create a .env file in the project root with DB_PASSWORD=your_password"
-                )
+            if password is None:
+                password = ""
             return cls(
                 host=os.getenv("DB_HOST", "localhost"),
                 port=int(os.getenv("DB_PORT", "3306")),
                 user=os.getenv("DB_USER", "root"),
                 password=password,
-                database=os.getenv("DB_NAME", "safepath"),
+                database=os.getenv("DB_NAME", "SafePath"),
             )
 
 
@@ -101,6 +98,9 @@ N_CLUSTERS = int(os.getenv("SEGMENT_RISK_NUM_CLUSTERS", "3"))
 # Batch size for submission: avoid holding locks for a long time, reduce the impact on queries
 BATCH_SIZE = int(os.getenv("SEGMENT_RISK_BATCH_SIZE", "100"))
 EARTH_RADIUS_METERS = 6_371_000
+MAX_ASSIGNMENT_DISTANCE_METERS = float(
+    os.getenv("SEGMENT_RISK_MAX_ASSIGNMENT_METERS", "250")
+)
 
 
 # ---------------------------------------------------------------------------
@@ -115,6 +115,7 @@ def get_connection(cfg: DbConfig) -> MySQLConnection:
         user=cfg.user,
         password=cfg.password,
         database=cfg.database,
+        ssl_disabled=True,
     )
 
 
@@ -168,20 +169,49 @@ ON DUPLICATE KEY UPDATE
 # ---------------------------------------------------------------------------
 
 
+def normalize_segment_coordinates(segments: pd.DataFrame) -> pd.DataFrame:
+    """
+    Ensure street-segment midpoints are WGS84 latitude/longitude.
+
+    Database rows store gis_mid_x / gis_mid_y in EPSG:2285 US feet. If a pair
+    already looks like WGS84 degrees, it is left unchanged.
+    """
+    if segments.empty:
+        return segments
+
+    frame = segments.copy()
+    if {"gis_mid_x", "gis_mid_y"}.issubset(frame.columns):
+        xs = frame["gis_mid_x"].to_numpy()
+        ys = frame["gis_mid_y"].to_numpy()
+    elif {"longitude", "latitude"}.issubset(frame.columns):
+        xs = frame["longitude"].to_numpy()
+        ys = frame["latitude"].to_numpy()
+    else:
+        raise ValueError(
+            "segments must include gis_mid_x/gis_mid_y or longitude/latitude"
+        )
+
+    lats, lons = convert_midpoints_to_wgs84(xs, ys)
+    frame["latitude"] = lats
+    frame["longitude"] = lons
+    frame = frame.dropna(subset=["latitude", "longitude"]).reset_index(drop=True)
+    return frame
+
+
 def fetch_segments(conn: MySQLConnection) -> pd.DataFrame:
     query = """
     SELECT
         unitid,
         onstreet,
         seglength,
-        gis_mid_x AS longitude,
-        gis_mid_y AS latitude
+        gis_mid_x,
+        gis_mid_y
     FROM street_segments
     WHERE gis_mid_x IS NOT NULL AND gis_mid_y IS NOT NULL
     """
     df = pd.read_sql(query, conn)
     df = df.dropna(subset=["unitid"]).reset_index(drop=True)
-    return df
+    return normalize_segment_coordinates(df)
 
 
 def fetch_incidents(conn: MySQLConnection, window_start: datetime) -> pd.DataFrame:
@@ -205,6 +235,32 @@ def fetch_incidents(conn: MySQLConnection, window_start: datetime) -> pd.DataFra
     )
     df = df.dropna(subset=["latitude", "longitude",
                    "offense_date"]).reset_index(drop=True)
+    if df.empty:
+        return df
+
+    # Incidents are stored as WGS84 blurred_latitude / blurred_longitude.
+    # Convert only if a row was written in State Plane feet by mistake.
+    normalized_lats = []
+    normalized_lons = []
+    keep_mask = []
+    for lat, lon in zip(df["latitude"].to_numpy(), df["longitude"].to_numpy()):
+        if looks_like_wgs84(lat, lon):
+            normalized_lats.append(float(lat))
+            normalized_lons.append(float(lon))
+            keep_mask.append(True)
+            continue
+        try:
+            conv_lat, conv_lon = to_wgs84(lon, lat)
+        except (TypeError, ValueError):
+            keep_mask.append(False)
+            continue
+        normalized_lats.append(conv_lat)
+        normalized_lons.append(conv_lon)
+        keep_mask.append(True)
+
+    df = df.loc[keep_mask].reset_index(drop=True)
+    df["latitude"] = normalized_lats
+    df["longitude"] = normalized_lons
     return df
 
 
@@ -235,7 +291,22 @@ def assign_incidents_to_segments(
     tree = BallTree(segment_coords, metric="haversine")
     distances, indices = tree.query(incident_coords, k=1)
 
-    incident_times = incidents["offense_date"]
+    distances_m = distances.flatten() * EARTH_RADIUS_METERS
+    within_range = distances_m <= MAX_ASSIGNMENT_DISTANCE_METERS
+    if not np.any(within_range):
+        return pd.DataFrame(
+            columns=[
+                "unitid",
+                "is_night",
+                "is_recent",
+                "is_previous",
+            ]
+        )
+
+    matched_incidents = incidents.loc[within_range].reset_index(drop=True)
+    matched_indices = indices.flatten()[within_range]
+
+    incident_times = matched_incidents["offense_date"]
     night_mask = incident_times.dt.hour.isin([22, 23, 0, 1, 2, 3, 4, 5])
 
     now = datetime.utcnow()
@@ -248,7 +319,7 @@ def assign_incidents_to_segments(
 
     assignment = pd.DataFrame(
         {
-            "unitid": segments.loc[indices.flatten(), "unitid"].to_numpy(),
+            "unitid": segments.loc[matched_indices, "unitid"].to_numpy(),
             "is_night": night_mask.to_numpy(dtype=int),
             "is_recent": is_recent.to_numpy(dtype=int),
             "is_previous": is_previous.to_numpy(dtype=int),
@@ -260,16 +331,22 @@ def assign_incidents_to_segments(
 def build_feature_frame(
     segments: pd.DataFrame, assignments: pd.DataFrame
 ) -> pd.DataFrame:
-    agg = assignments.groupby("unitid").agg(
-        incidents_90d=("unitid", "size"),
-        night_incidents=("is_night", "sum"),
-        recent_incidents=("is_recent", "sum"),
-        previous_incidents=("is_previous", "sum"),
-    )
-    features = segments.merge(
-        agg, how="left", left_on="unitid", right_index=True)
-    for col in ["incidents_90d", "night_incidents", "recent_incidents", "previous_incidents"]:
-        features[col] = features[col].fillna(0.0)
+    count_cols = ["incidents_90d", "night_incidents", "recent_incidents", "previous_incidents"]
+    if assignments is None or assignments.empty:
+        features = segments.copy()
+        for col in count_cols:
+            features[col] = 0.0
+    else:
+        agg = assignments.groupby("unitid").agg(
+            incidents_90d=("unitid", "size"),
+            night_incidents=("is_night", "sum"),
+            recent_incidents=("is_recent", "sum"),
+            previous_incidents=("is_previous", "sum"),
+        )
+        features = segments.merge(
+            agg, how="left", left_on="unitid", right_index=True)
+        for col in count_cols:
+            features[col] = features[col].fillna(0.0)
 
     # Avoid divide-by-zero issues
     features["effective_length"] = features["seglength"].fillna(
@@ -278,11 +355,10 @@ def build_feature_frame(
         features["incidents_90d"] / features["effective_length"]
     )
 
-    features["night_fraction"] = np.where(
-        features["incidents_90d"] > 0,
-        features["night_incidents"] / features["incidents_90d"],
-        0.0,
-    )
+    incident_counts = features["incidents_90d"].replace(0, np.nan)
+    features["night_fraction"] = (
+        features["night_incidents"] / incident_counts
+    ).fillna(0.0)
 
     features["trend_ratio"] = (
         (features["recent_incidents"] + 1.0)
@@ -298,6 +374,20 @@ def build_feature_frame(
 
 
 def cluster_segments(features: pd.DataFrame) -> pd.DataFrame:
+    features = features.copy()
+    if len(features) < N_CLUSTERS:
+        features["cluster_id"] = 0
+        features["risk_label"] = "LOW"
+        features["risk_score"] = 0.0
+        features["summary"] = features.apply(
+            lambda row: (
+                f"{int(row['incidents_90d'])} incidents in {LOOKBACK_DAYS}d, "
+                f"night {row['night_fraction']:.0%}, trend x{row['trend_ratio']:.2f}"
+            ),
+            axis=1,
+        )
+        return features
+
     feature_cols = ["incident_density", "night_fraction", "trend_ratio"]
     matrix = features[feature_cols].to_numpy(dtype=float)
 

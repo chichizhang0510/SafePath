@@ -54,11 +54,9 @@ public class CrimeReportServlet extends HttpServlet {
                     resp.setCharacterEncoding("UTF-8");
                     resp.getWriter().write(gson.toJson(offenseTypes));
                 } catch (SQLException e) {
-                    System.err.println("CrimeReportServlet: Error getting offense types: " + e.getMessage());
-                    e.printStackTrace();
                     resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
                     resp.setContentType("application/json");
-                    resp.getWriter().write("{\"error\":\"Database error: " + e.getMessage() + "\"}");
+                    resp.getWriter().write("{\"error\":\"Unable to load offense types\"}");
                 }
 
             } else if ("range".equals(action)) {
@@ -73,51 +71,35 @@ public class CrimeReportServlet extends HttpServlet {
                 LocalDateTime startTime = parseDateTime(req.getParameter("start_date"));
                 LocalDateTime endTime = parseDateTime(req.getParameter("end_date"));
 
-                List<CrimeReport> all = dao.findAll();
+                List<CrimeReport> all = dao.findInBounds(minLat, maxLat, minLon, maxLon, startTime, endTime, 1000);
                 List<Map<String, Object>> results = new ArrayList<>();
+                List<String> reportNumbers = new ArrayList<>();
+                for (CrimeReport r : all) {
+                    reportNumbers.add(r.getReportNumber());
+                }
+                Map<String, List<String>> offenseTypesByReport = dao.getOffenseTypesByReports(reportNumbers);
 
                 for (CrimeReport r : all) {
-                    boolean ok = true;
+                    Map<String, Object> obj = new HashMap<>();
+                    obj.put("reportNumber", r.getReportNumber());
 
-                    // 时间过滤
-                    if (startTime != null && r.getReportDatetime() != null &&
-                            r.getReportDatetime().isBefore(startTime)) ok = false;
-                    if (endTime != null && r.getReportDatetime() != null &&
-                            r.getReportDatetime().isAfter(endTime)) ok = false;
+                    List<String> offenseTypes = offenseTypesByReport.getOrDefault(r.getReportNumber(), List.of());
+                    obj.put("offenseTypes", offenseTypes);
+                    obj.put("crimeType", offenseTypes.isEmpty() ? "Unknown" : offenseTypes.get(0));
 
-                    // 经纬度过滤
-                    if (minLat != null && r.getBlurredLatitude() != null &&
-                            r.getBlurredLatitude() < minLat) ok = false;
-                    if (maxLat != null && r.getBlurredLatitude() != null &&
-                            r.getBlurredLatitude() > maxLat) ok = false;
-                    if (minLon != null && r.getBlurredLongitude() != null &&
-                            r.getBlurredLongitude() < minLon) ok = false;
-                    if (maxLon != null && r.getBlurredLongitude() != null &&
-                            r.getBlurredLongitude() > maxLon) ok = false;
+                    obj.put("description",
+                            r.getBlurredAddress() != null ? r.getBlurredAddress() :
+                                    (r.getMcppNeighborhood() != null ? r.getMcppNeighborhood() : "No description"));
+                    obj.put("latitude", r.getBlurredLatitude());
+                    obj.put("longitude", r.getBlurredLongitude());
+                    obj.put("precinct", r.getPrecinct());
+                    obj.put("sector", r.getSector());
+                    obj.put("beat", r.getBeat());
+                    obj.put("neighborhood", r.getMcppNeighborhood());
+                    obj.put("reportDatetime",
+                            r.getReportDatetime() != null ? r.getReportDatetime().toString() : null);
 
-                    if (ok) {
-                        Map<String, Object> obj = new HashMap<>();
-                        obj.put("reportNumber", r.getReportNumber());
-                        
-                        // Get actual offense types for this report
-                        List<String> offenseTypes = dao.getOffenseTypesByReport(r.getReportNumber());
-                        obj.put("offenseTypes", offenseTypes);
-                        obj.put("crimeType", offenseTypes.isEmpty() ? "Unknown" : offenseTypes.get(0));
-                        
-                        obj.put("description",
-                                r.getBlurredAddress() != null ? r.getBlurredAddress() :
-                                        (r.getMcppNeighborhood() != null ? r.getMcppNeighborhood() : "No description"));
-                        obj.put("latitude", r.getBlurredLatitude());
-                        obj.put("longitude", r.getBlurredLongitude());
-                        obj.put("precinct", r.getPrecinct());
-                        obj.put("sector", r.getSector());
-                        obj.put("beat", r.getBeat());
-                        obj.put("neighborhood", r.getMcppNeighborhood());
-                        obj.put("reportDatetime",
-                                r.getReportDatetime() != null ? r.getReportDatetime().toString() : null);
-
-                        results.add(obj);
-                    }
+                    results.add(obj);
                 }
 
                 resp.setContentType("application/json");
@@ -192,7 +174,9 @@ public class CrimeReportServlet extends HttpServlet {
                 req.setAttribute("reports", list);
             }
             req.getRequestDispatcher("/WEB-INF/jsp/crimeReports.jsp").forward(req, resp);
-        } catch (SQLException e) { throw new ServletException(e); }
+        } catch (SQLException e) {
+            throw new ServletException("Unable to load crime reports");
+        }
     }
 
     @Override
@@ -236,7 +220,9 @@ public class CrimeReportServlet extends HttpServlet {
                 dao.delete(req.getParameter("reportNumber"));
             }
             resp.sendRedirect(req.getContextPath()+"/crimeReports");
-        } catch (SQLException e) { throw new ServletException(e); }
+        } catch (SQLException e) {
+            throw new ServletException("Unable to update crime reports");
+        }
     }
 
     private void handleFilter(HttpServletRequest req, HttpServletResponse resp) throws IOException, SQLException {
@@ -259,6 +245,20 @@ public class CrimeReportServlet extends HttpServlet {
             
             String limitParam = req.getParameter("limit");
             int limit = (limitParam != null && !limitParam.isEmpty()) ? Integer.parseInt(limitParam) : 200;
+            if (limit <= 0) {
+                limit = 200;
+            }
+            limit = Math.min(limit, 500);
+            if (radius <= 0 || radius > 50000) {
+                resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+                resp.getWriter().write("{\"error\":\"radius is out of range\"}");
+                return;
+            }
+            if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+                resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+                resp.getWriter().write("{\"error\":\"coordinates are out of range\"}");
+                return;
+            }
 
             List<CrimeReport> crimes = dao.getCrimesByFilter(lat, lon, radius, crimeTypes, startTime, endTime, limit);
 
@@ -290,7 +290,7 @@ public class CrimeReportServlet extends HttpServlet {
             resp.getWriter().write("{\"error\":\"Invalid numeric parameter\"}");
         } catch (Exception e) {
             resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"" + escapeJson(e.getMessage()) + "\"}");
+            resp.getWriter().write("{\"error\":\"Unable to filter crime reports\"}");
         }
     }
 
@@ -306,8 +306,7 @@ public class CrimeReportServlet extends HttpServlet {
                 // Fallback: try ISO format
                 return LocalDateTime.parse(dt);
             } catch (DateTimeParseException e2) {
-                // If all else fails, return current time
-                return LocalDateTime.now();
+                return null;
             }
         }
     }

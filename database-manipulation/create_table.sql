@@ -1,5 +1,6 @@
 -- Schema for SafePath JDBC/JSP module (H2 in MySQL compatibility mode)
 
+DROP TABLE IF EXISTS trip_sessions;
 DROP TABLE IF EXISTS user_alerts;
 DROP TABLE IF EXISTS users;
 DROP TABLE IF EXISTS street_segment_risk;
@@ -133,6 +134,25 @@ CREATE TABLE users (
     email VARCHAR(255) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE trip_sessions (
+    trip_id VARCHAR(36) PRIMARY KEY,
+    share_token VARCHAR(64) NOT NULL UNIQUE,
+    user_id INT,
+    origin_lat DOUBLE NOT NULL,
+    origin_lon DOUBLE NOT NULL,
+    dest_lat DOUBLE NOT NULL,
+    dest_lon DOUBLE NOT NULL,
+    last_lat DOUBLE,
+    last_lon DOUBLE,
+    contact_label VARCHAR(120),
+    expected_arrival_at DATETIME NOT NULL,
+    status VARCHAR(20) NOT NULL,
+    sos_triggered_at DATETIME,
+    sos_note VARCHAR(500),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
 CREATE TABLE user_alerts (

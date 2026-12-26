@@ -101,6 +101,11 @@ public class SpdCrimeEtlProcessor implements EtlProcessor {
 
                     // 2. Handle Crime Report
                     LocalDateTime reportTime = parseDate(reportDtStr);
+                    LocalDateTime startTime = parseDate(startDtStr);
+                    if (startTime == null && reportTime == null) {
+                        invalidRows++;
+                        continue;
+                    }
                     Double lat = parseDouble(latStr);
                     Double lon = parseDouble(lonStr);
 
@@ -122,12 +127,11 @@ public class SpdCrimeEtlProcessor implements EtlProcessor {
                     psReport.addBatch();
 
                     // 3. Handle Report Offense
-                    LocalDateTime startTime = parseDate(startDtStr);
                     LocalDateTime endTime = parseDate(endDtStr);
 
                     psReportOffense.setString(1, reportNumber);
                     psReportOffense.setString(2, offenseCode);
-                    psReportOffense.setTimestamp(3, startTime != null ? Timestamp.valueOf(startTime) : (reportTime != null ? Timestamp.valueOf(reportTime) : Timestamp.valueOf(LocalDateTime.now())));
+                    psReportOffense.setTimestamp(3, Timestamp.valueOf(startTime != null ? startTime : reportTime));
                     psReportOffense.setTimestamp(4, startTime != null ? Timestamp.valueOf(startTime) : null);
                     psReportOffense.setTimestamp(5, endTime != null ? Timestamp.valueOf(endTime) : null);
                     psReportOffense.setNull(6, java.sql.Types.INTEGER); // etl_id placeholder

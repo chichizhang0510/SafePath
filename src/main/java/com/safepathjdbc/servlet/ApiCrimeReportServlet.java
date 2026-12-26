@@ -1,11 +1,12 @@
 package com.safepathjdbc.servlet;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.safepathjdbc.dao.CrimeReportDao;
-import com.safepathjdbc.dto.CrimeReportDto;
 import com.safepathjdbc.dto.CreateCrimeReportRequest;
+import com.safepathjdbc.dto.CrimeReportDto;
 import com.safepathjdbc.model.CrimeReport;
+import com.safepathjdbc.util.ApiErrors;
+import com.safepathjdbc.util.InputValidator;
+import com.safepathjdbc.util.JsonSupport;
 
 import jakarta.servlet.ServletException;
 import jakarta.servlet.annotation.WebServlet;
@@ -20,49 +21,39 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * JDBC implementation of /api/crime-reports REST endpoints.
- *
- *  GET  /api/crime-reports          -> list all
- *  GET  /api/crime-reports/{id}     -> get one
- *  POST /api/crime-reports          -> create
- *  DELETE /api/crime-reports/{id}   -> delete
- */
 @WebServlet(urlPatterns = "/api/crime-reports/*")
 public class ApiCrimeReportServlet extends HttpServlet {
 
     private final CrimeReportDao dao = new CrimeReportDao();
-    private final Gson gson = new GsonBuilder().create();
 
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
         resp.setContentType("application/json;charset=UTF-8");
-        String path = req.getPathInfo(); // null, "/", or "/{id}"
+        String path = req.getPathInfo();
 
         try {
             if (path == null || "/".equals(path)) {
-                // list all
-                List<CrimeReport> list = dao.findAll();
+                List<CrimeReport> list = dao.findRecent(InputValidator.MAX_LIMIT);
                 List<CrimeReportDto> dtoList = new ArrayList<>();
                 for (CrimeReport c : list) {
                     dtoList.add(toDto(c));
                 }
-                resp.getWriter().write(gson.toJson(dtoList));
+                resp.getWriter().write(JsonSupport.gson().toJson(dtoList));
             } else {
-                // get by id
                 String id = path.substring(1);
-                CrimeReport c = dao.findById(id);
-                if (c == null) {
-                    resp.setStatus(HttpServletResponse.SC_NOT_FOUND);
-                    resp.getWriter().write("{\"error\":\"Crime report not found\"}");
+                if (!InputValidator.isSafeIdentifier(id, 50)) {
+                    ApiErrors.badRequest(resp, "Invalid report id");
                     return;
                 }
-                resp.getWriter().write(gson.toJson(toDto(c)));
+                CrimeReport c = dao.findById(id);
+                if (c == null) {
+                    ApiErrors.write(resp, HttpServletResponse.SC_NOT_FOUND, "Crime report not found");
+                    return;
+                }
+                resp.getWriter().write(JsonSupport.gson().toJson(toDto(c)));
             }
         } catch (SQLException e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"Database error: " + e.getMessage() + "\"}");
+            ApiErrors.serverError(resp, "Unable to load crime reports", e);
         }
     }
 
@@ -73,45 +64,55 @@ public class ApiCrimeReportServlet extends HttpServlet {
         try (BufferedReader reader = new BufferedReader(
             new InputStreamReader(req.getInputStream(), StandardCharsets.UTF_8))) {
 
-            CreateCrimeReportRequest body = gson.fromJson(reader, CreateCrimeReportRequest.class);
+            CreateCrimeReportRequest body;
+            try {
+                body = JsonSupport.gson().fromJson(reader, CreateCrimeReportRequest.class);
+            } catch (Exception e) {
+                ApiErrors.badRequest(resp, "Invalid JSON body");
+                return;
+            }
             if (body == null || body.getReportNumber() == null || body.getReportNumber().isBlank()) {
-                resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-                resp.getWriter().write("{\"error\":\"reportNumber is required\"}");
+                ApiErrors.badRequest(resp, "reportNumber is required");
+                return;
+            }
+            if (body.getBlurredLatitude() != null && !InputValidator.isValidLatitude(body.getBlurredLatitude())) {
+                ApiErrors.badRequest(resp, "latitude is out of range");
+                return;
+            }
+            if (body.getBlurredLongitude() != null && !InputValidator.isValidLongitude(body.getBlurredLongitude())) {
+                ApiErrors.badRequest(resp, "longitude is out of range");
                 return;
             }
 
             CrimeReport c = new CrimeReport();
-            c.setReportNumber(body.getReportNumber());
+            c.setReportNumber(InputValidator.requireBounded(body.getReportNumber(), "reportNumber", 50));
             c.setReportDatetime(body.getReportDatetime());
-            c.setPrecinct(body.getPrecinct());
-            c.setSector(body.getSector());
-            c.setBeat(body.getBeat());
-            c.setMcppNeighborhood(body.getMcppNeighborhood());
-            c.setBlurredAddress(body.getBlurredAddress());
+            c.setPrecinct(InputValidator.optionalBounded(body.getPrecinct(), 100));
+            c.setSector(InputValidator.optionalBounded(body.getSector(), 10));
+            c.setBeat(InputValidator.optionalBounded(body.getBeat(), 10));
+            c.setMcppNeighborhood(InputValidator.optionalBounded(body.getMcppNeighborhood(), 100));
+            c.setBlurredAddress(InputValidator.optionalBounded(body.getBlurredAddress(), 255));
             c.setBlurredLatitude(body.getBlurredLatitude());
             c.setBlurredLongitude(body.getBlurredLongitude());
 
             CrimeReport saved = dao.create(c);
-            CrimeReportDto dto = toDto(saved);
-
             resp.setStatus(HttpServletResponse.SC_CREATED);
             resp.setHeader("Location", "/api/crime-reports/" + saved.getReportNumber());
-            resp.getWriter().write(gson.toJson(dto));
+            resp.getWriter().write(JsonSupport.gson().toJson(toDto(saved)));
+        } catch (IllegalArgumentException e) {
+            ApiErrors.badRequest(resp, e.getMessage());
         } catch (SQLException e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"Database error: " + e.getMessage() + "\"}");
+            ApiErrors.serverError(resp, "Unable to create crime report", e);
         }
     }
 
     @Override
     protected void doDelete(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
         resp.setContentType("application/json;charset=UTF-8");
-        String path = req.getPathInfo(); // "/{id}"
+        String path = req.getPathInfo();
 
         if (path == null || path.length() <= 1) {
-            resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-            resp.getWriter().write("{\"error\":\"Report id is required\"}");
+            ApiErrors.badRequest(resp, "Report id is required");
             return;
         }
 
@@ -119,15 +120,12 @@ public class ApiCrimeReportServlet extends HttpServlet {
         try {
             boolean deleted = dao.delete(id);
             if (!deleted) {
-                resp.setStatus(HttpServletResponse.SC_NOT_FOUND);
-                resp.getWriter().write("{\"error\":\"Crime report not found\"}");
+                ApiErrors.write(resp, HttpServletResponse.SC_NOT_FOUND, "Crime report not found");
             } else {
                 resp.setStatus(HttpServletResponse.SC_NO_CONTENT);
             }
         } catch (SQLException e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"Database error: " + e.getMessage() + "\"}");
+            ApiErrors.serverError(resp, "Unable to delete crime report", e);
         }
     }
 
@@ -146,5 +144,3 @@ public class ApiCrimeReportServlet extends HttpServlet {
         return d;
     }
 }
-
-

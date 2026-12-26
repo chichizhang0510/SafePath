@@ -5,12 +5,12 @@ import com.google.gson.annotations.SerializedName;
 import java.util.List;
 
 /**
- * Google Directions 结果对应的请求 DTO，
- * 结构基本照搬 Spring Boot 版本，改用 Gson 注解。
+ * Google Directions result request DTO.
  */
 public class GoogleRouteRequest {
 
     private List<Route> routes;
+    private String departureTime;
 
     public List<Route> getRoutes() {
         return routes;
@@ -18,6 +18,14 @@ public class GoogleRouteRequest {
 
     public void setRoutes(List<Route> routes) {
         this.routes = routes;
+    }
+
+    public String getDepartureTime() {
+        return departureTime;
+    }
+
+    public void setDepartureTime(String departureTime) {
+        this.departureTime = departureTime;
     }
 
     public static class Route {
@@ -42,7 +50,25 @@ public class GoogleRouteRequest {
     }
 
     public static class Leg {
+        private Distance distance;
+        private Duration duration;
         private List<Step> steps;
+
+        public Distance getDistance() {
+            return distance;
+        }
+
+        public void setDistance(Distance distance) {
+            this.distance = distance;
+        }
+
+        public Duration getDuration() {
+            return duration;
+        }
+
+        public void setDuration(Duration duration) {
+            this.duration = duration;
+        }
 
         public List<Step> getSteps() {
             return steps;
@@ -190,5 +216,3 @@ public class GoogleRouteRequest {
         }
     }
 }
-
-

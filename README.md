@@ -78,8 +78,8 @@
 
 - **Language**: Java 21
 - **Web Framework**: Jakarta Servlet 6.0 / JSP
-- **Server**: Jetty 12.0.x
-- **Database**: H2 Database (embedded)
+- **Server**: Jetty 11 (Jakarta Servlet)
+- **Database**: MySQL with HikariCP connection pooling
 - **Build Tool**: Maven 3.x
 - **Data Processing**: Custom ETL processors with CSV parsing
 
@@ -239,18 +239,17 @@ Once the server starts successfully, open your browser and navigate to:
 
 ### Database Configuration
 
-Database settings are located in `src/main/resources/application.properties`:
+Copy `.env.example` to `.env` and set credentials. Environment variables override `src/main/resources/application.properties`.
 
-```properties
-# H2 Database Configuration
-db.url=jdbc:h2:./database/safepathdb;AUTO_SERVER=TRUE
-db.username=admin
-db.password=admin123
-
-# Connection Pool Settings
-db.pool.maxConnections=10
-db.pool.connectionTimeout=30000
+```bash
+JDBC_URL=jdbc:mysql://localhost:3306/SafePath?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
+JDBC_USERNAME=safepath
+JDBC_PASSWORD=change_me
 ```
+
+The Python ETL scripts read `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. The Java risk-score job passes those values through when it starts the script.
+
+Optional: set `SAFEPATH_ADMIN_TOKEN` to require header `X-Admin-Token` on `/api/admin/*` and `/etl/*`.
 
 ### Google Maps API Key
 
@@ -275,7 +274,11 @@ Update the API key in `src/main/webapp/index.jsp`:
 
 #### 2. Route Risk Scoring API
 
-- **POST** `/route-risk` - Calculate risk scores for routes
+- **POST** `/route-risk` - Calculate explainable risk scores for routes and return Fastest / Safest / Balanced recommendations
+- **POST** `/api/trips` - Start a Safe Arrival trip timer
+- **GET** `/api/trips/{shareToken}` - Read shareable trip status
+- **POST** `/api/trips/{tripId}/check-in` - Mark arrival
+- **POST** `/api/trips/{tripId}/sos` - Trigger an SOS alert
   ```json
   {
     "routes": [

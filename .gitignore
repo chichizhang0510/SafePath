@@ -1,1 +1,8 @@
 /target/
+.env
+db.properties
+*.log
+.idea/
+*.iml
+.DS_Store
+data-process-insert/__pycache__/

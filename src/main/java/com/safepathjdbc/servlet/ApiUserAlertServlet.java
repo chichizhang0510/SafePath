@@ -1,11 +1,12 @@
 package com.safepathjdbc.servlet;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.safepathjdbc.dao.UserAlertDao;
 import com.safepathjdbc.dto.CreateUserAlertRequest;
 import com.safepathjdbc.dto.UserAlertDto;
 import com.safepathjdbc.model.UserAlert;
+import com.safepathjdbc.util.ApiErrors;
+import com.safepathjdbc.util.InputValidator;
+import com.safepathjdbc.util.JsonSupport;
 
 import jakarta.servlet.ServletException;
 import jakarta.servlet.annotation.WebServlet;
@@ -20,17 +21,10 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * JDBC implementation of /api/user-alerts REST endpoints.
- *
- *  POST /api/user-alerts              -> create alert
- *  GET  /api/user-alerts/user/{id}    -> list alerts by user id
- */
 @WebServlet(urlPatterns = "/api/user-alerts/*")
 public class ApiUserAlertServlet extends HttpServlet {
 
     private final UserAlertDao dao = new UserAlertDao();
-    private final Gson gson = new GsonBuilder().create();
 
     @Override
     protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
@@ -39,10 +33,27 @@ public class ApiUserAlertServlet extends HttpServlet {
         try (BufferedReader reader = new BufferedReader(
             new InputStreamReader(req.getInputStream(), StandardCharsets.UTF_8))) {
 
-            CreateUserAlertRequest body = gson.fromJson(reader, CreateUserAlertRequest.class);
+            CreateUserAlertRequest body;
+            try {
+                body = JsonSupport.gson().fromJson(reader, CreateUserAlertRequest.class);
+            } catch (Exception e) {
+                ApiErrors.badRequest(resp, "Invalid JSON body");
+                return;
+            }
             if (body == null || body.getUserId() == null) {
-                resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-                resp.getWriter().write("{\"error\":\"userId is required\"}");
+                ApiErrors.badRequest(resp, "userId is required");
+                return;
+            }
+            if (body.getCenterLat() != null && !InputValidator.isValidLatitude(body.getCenterLat())) {
+                ApiErrors.badRequest(resp, "centerLat is out of range");
+                return;
+            }
+            if (body.getCenterLon() != null && !InputValidator.isValidLongitude(body.getCenterLon())) {
+                ApiErrors.badRequest(resp, "centerLon is out of range");
+                return;
+            }
+            if (body.getRadiusM() != null && (body.getRadiusM() <= 0 || body.getRadiusM() > InputValidator.MAX_RADIUS_M)) {
+                ApiErrors.badRequest(resp, "radiusM is out of range");
                 return;
             }
 
@@ -51,30 +62,27 @@ public class ApiUserAlertServlet extends HttpServlet {
             a.setRadiusM(body.getRadiusM());
             a.setCenterLat(body.getCenterLat());
             a.setCenterLon(body.getCenterLon());
-            a.setCrimeTypeFilter(body.getCrimeTypeFilter());
+            a.setCrimeTypeFilter(InputValidator.optionalBounded(body.getCrimeTypeFilter(), 100));
             a.setActiveFlag(body.getActiveFlag());
 
             UserAlert saved = dao.create(a);
-            UserAlertDto dto = toDto(saved);
-
             resp.setStatus(HttpServletResponse.SC_CREATED);
             resp.setHeader("Location", "/api/user-alerts/" + saved.getAlertId());
-            resp.getWriter().write(gson.toJson(dto));
+            resp.getWriter().write(JsonSupport.gson().toJson(toDto(saved)));
+        } catch (IllegalArgumentException e) {
+            ApiErrors.badRequest(resp, e.getMessage());
         } catch (SQLException e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"Database error: " + e.getMessage() + "\"}");
+            ApiErrors.serverError(resp, "Unable to create alert", e);
         }
     }
 
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
         resp.setContentType("application/json;charset=UTF-8");
-        String path = req.getPathInfo(); // e.g. "/user/{id}"
+        String path = req.getPathInfo();
 
         if (path == null || !path.startsWith("/user/")) {
-            resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-            resp.getWriter().write("{\"error\":\"Expected /user/{userId}\"}");
+            ApiErrors.badRequest(resp, "Expected /user/{userId}");
             return;
         }
 
@@ -86,14 +94,11 @@ public class ApiUserAlertServlet extends HttpServlet {
             for (UserAlert a : list) {
                 dtoList.add(toDto(a));
             }
-            resp.getWriter().write(gson.toJson(dtoList));
+            resp.getWriter().write(JsonSupport.gson().toJson(dtoList));
         } catch (NumberFormatException e) {
-            resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-            resp.getWriter().write("{\"error\":\"Invalid user id\"}");
+            ApiErrors.badRequest(resp, "Invalid user id");
         } catch (SQLException e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"Database error: " + e.getMessage() + "\"}");
+            ApiErrors.serverError(resp, "Unable to load alerts", e);
         }
     }
 
@@ -112,5 +117,3 @@ public class ApiUserAlertServlet extends HttpServlet {
         return d;
     }
 }
-
-

@@ -12,7 +12,7 @@ try:
     DB_HOST = db_config.get("DB_HOST", "localhost")
     DB_USER = db_config.get("DB_USER", "root")
     DB_PASSWORD = db_config.get("DB_PASSWORD", "")
-    DB_NAME = db_config.get("DB_NAME", "safepath")
+    DB_NAME = db_config.get("DB_NAME", "SafePath")
 except ImportError:
     # fallback to using environment variables if the config_loader
     # is not available
@@ -21,7 +21,7 @@ except ImportError:
     DB_HOST = os.getenv("DB_HOST", "localhost")
     DB_USER = os.getenv("DB_USER", "root")
     DB_PASSWORD = os.getenv("DB_PASSWORD", "")
-    DB_NAME = os.getenv("DB_NAME", "safepath")
+    DB_NAME = os.getenv("DB_NAME", "SafePath")
 
 start_time = time.time()
 
@@ -33,6 +33,7 @@ conn = mysql.connector.connect(
     user=DB_USER,
     password=DB_PASSWORD,
     database=DB_NAME,
+    ssl_disabled=True,
 )
 cursor = conn.cursor()
 
