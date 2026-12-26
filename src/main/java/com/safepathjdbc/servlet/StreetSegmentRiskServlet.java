@@ -1,9 +1,10 @@
 package com.safepathjdbc.servlet;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.safepathjdbc.dto.StreetSegmentRiskDto;
 import com.safepathjdbc.service.SafetyRecommendationServiceJdbc;
+import com.safepathjdbc.util.ApiErrors;
+import com.safepathjdbc.util.InputValidator;
+import com.safepathjdbc.util.JsonSupport;
 
 import jakarta.servlet.ServletException;
 import jakarta.servlet.annotation.WebServlet;
@@ -14,61 +15,51 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.util.List;
 
-/**
- * JDBC version of street segment risk API.
- *
- *  GET /api/safety/segments/{unitid}
- *  GET /api/safety/segments?west=...&south=...&east=...&north=...
- */
 @WebServlet(urlPatterns = "/api/safety/segments/*")
 public class StreetSegmentRiskServlet extends HttpServlet {
 
     private final SafetyRecommendationServiceJdbc service = new SafetyRecommendationServiceJdbc();
-    private final Gson gson = new GsonBuilder().create();
 
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
         resp.setContentType("application/json;charset=UTF-8");
-
-        String pathInfo = req.getPathInfo(); // may be null, or like "/SEG001"
+        String pathInfo = req.getPathInfo();
 
         try {
             if (pathInfo != null && pathInfo.length() > 1) {
-                // /api/safety/segments/{unitid}
                 String unitid = pathInfo.substring(1);
+                if (!InputValidator.isSafeIdentifier(unitid, 50)) {
+                    ApiErrors.badRequest(resp, "Invalid segment id");
+                    return;
+                }
                 StreetSegmentRiskDto dto = service.getRiskBySegment(unitid);
                 if (dto == null) {
-                    resp.setStatus(HttpServletResponse.SC_NOT_FOUND);
-                    resp.getWriter().write("{\"error\":\"Segment not found\"}");
+                    ApiErrors.write(resp, HttpServletResponse.SC_NOT_FOUND, "Segment not found");
                 } else {
-                    resp.getWriter().write(gson.toJson(dto));
+                    resp.getWriter().write(JsonSupport.gson().toJson(dto));
                 }
             } else {
-                // /api/safety/segments?west=...&south=...&east=...&north=...
+                if (req.getParameter("west") == null || req.getParameter("south") == null
+                        || req.getParameter("east") == null || req.getParameter("north") == null) {
+                    ApiErrors.badRequest(resp, "west, south, east, and north are required");
+                    return;
+                }
                 double west = Double.parseDouble(req.getParameter("west"));
                 double south = Double.parseDouble(req.getParameter("south"));
                 double east = Double.parseDouble(req.getParameter("east"));
                 double north = Double.parseDouble(req.getParameter("north"));
 
                 List<StreetSegmentRiskDto> list = service.getRisksByBoundingBox(west, south, east, north);
-                resp.getWriter().write(gson.toJson(list));
+                resp.getWriter().write(JsonSupport.gson().toJson(list));
             }
         } catch (NumberFormatException e) {
-            resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-            resp.getWriter().write("{\"error\":\"Invalid coordinates\"}");
+            ApiErrors.badRequest(resp, "Invalid coordinates");
         } catch (IllegalArgumentException e) {
-            resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-            resp.getWriter().write("{\"error\":\"" + e.getMessage() + "\"}");
+            ApiErrors.badRequest(resp, e.getMessage());
         } catch (SQLException e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"Database error: " + e.getMessage() + "\"}");
+            ApiErrors.serverError(resp, "Unable to load segment risk", e);
         } catch (Exception e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"Server error: " + e.getMessage() + "\"}");
+            ApiErrors.serverError(resp, "Unable to load segment risk", e);
         }
     }
 }
-
-

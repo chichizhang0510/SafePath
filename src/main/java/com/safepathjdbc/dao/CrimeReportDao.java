@@ -7,7 +7,10 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 
 import com.safepathjdbc.model.CrimeReport;
 import com.safepathjdbc.util.ConnectionManager;
@@ -55,25 +58,71 @@ public class CrimeReportDao {
     }
 
     public List<CrimeReport> findAll() throws SQLException {
-        String sql = "SELECT report_number, report_datetime, precinct, sector, beat, mcpp_neighborhood, blurred_address, blurred_latitude, blurred_longitude FROM crime_reports ORDER BY report_datetime DESC";
+        return findRecent(500);
+    }
+
+    public List<CrimeReport> findRecent(int limit) throws SQLException {
+        String sql = "SELECT report_number, report_datetime, precinct, sector, beat, mcpp_neighborhood, blurred_address, blurred_latitude, blurred_longitude FROM crime_reports ORDER BY report_datetime DESC LIMIT ?";
         List<CrimeReport> out = new ArrayList<>();
-        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                CrimeReport r = new CrimeReport();
-                r.setReportNumber(rs.getString("report_number"));
-                Timestamp ts = rs.getTimestamp("report_datetime");
-                r.setReportDatetime(ts == null ? null : ts.toLocalDateTime());
-                r.setPrecinct(rs.getString("precinct"));
-                r.setSector(rs.getString("sector"));
-                r.setBeat(rs.getString("beat"));
-                r.setMcppNeighborhood(rs.getString("mcpp_neighborhood"));
-                r.setBlurredAddress(rs.getString("blurred_address"));
-                double lat = rs.getDouble("blurred_latitude"); r.setBlurredLatitude(rs.wasNull() ? null : lat);
-                double lon = rs.getDouble("blurred_longitude"); r.setBlurredLongitude(rs.wasNull() ? null : lon);
-                out.add(r);
+        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setInt(1, Math.max(1, Math.min(limit, 500)));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(mapBasic(rs));
+                }
             }
         }
         return out;
+    }
+
+    public List<CrimeReport> findInBounds(Double minLat, Double maxLat, Double minLon, Double maxLon,
+                                          java.time.LocalDateTime startTime, java.time.LocalDateTime endTime,
+                                          int limit) throws SQLException {
+        StringBuilder sql = new StringBuilder(
+            "SELECT report_number, report_datetime, precinct, sector, beat, mcpp_neighborhood, blurred_address, blurred_latitude, blurred_longitude " +
+            "FROM crime_reports WHERE 1=1");
+        if (minLat != null) sql.append(" AND blurred_latitude >= ?");
+        if (maxLat != null) sql.append(" AND blurred_latitude <= ?");
+        if (minLon != null) sql.append(" AND blurred_longitude >= ?");
+        if (maxLon != null) sql.append(" AND blurred_longitude <= ?");
+        if (startTime != null) sql.append(" AND report_datetime >= ?");
+        if (endTime != null) sql.append(" AND report_datetime <= ?");
+        sql.append(" ORDER BY report_datetime DESC LIMIT ?");
+
+        List<CrimeReport> out = new ArrayList<>();
+        try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
+            int idx = 1;
+            if (minLat != null) ps.setDouble(idx++, minLat);
+            if (maxLat != null) ps.setDouble(idx++, maxLat);
+            if (minLon != null) ps.setDouble(idx++, minLon);
+            if (maxLon != null) ps.setDouble(idx++, maxLon);
+            if (startTime != null) ps.setTimestamp(idx++, Timestamp.valueOf(startTime));
+            if (endTime != null) ps.setTimestamp(idx++, Timestamp.valueOf(endTime));
+            ps.setInt(idx, Math.max(1, Math.min(limit, 1000)));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(mapBasic(rs));
+                }
+            }
+        }
+        return out;
+    }
+
+    private CrimeReport mapBasic(ResultSet rs) throws SQLException {
+        CrimeReport r = new CrimeReport();
+        r.setReportNumber(rs.getString("report_number"));
+        Timestamp ts = rs.getTimestamp("report_datetime");
+        r.setReportDatetime(ts == null ? null : ts.toLocalDateTime());
+        r.setPrecinct(rs.getString("precinct"));
+        r.setSector(rs.getString("sector"));
+        r.setBeat(rs.getString("beat"));
+        r.setMcppNeighborhood(rs.getString("mcpp_neighborhood"));
+        r.setBlurredAddress(rs.getString("blurred_address"));
+        double lat = rs.getDouble("blurred_latitude");
+        r.setBlurredLatitude(rs.wasNull() ? null : lat);
+        double lon = rs.getDouble("blurred_longitude");
+        r.setBlurredLongitude(rs.wasNull() ? null : lon);
+        return r;
     }
 
     public boolean update(CrimeReport r) throws SQLException {
@@ -243,6 +292,7 @@ public class CrimeReportDao {
         }
 
         sql.append("GROUP BY cr.report_number ");
+        sql.append("ORDER BY cr.report_datetime DESC ");
         sql.append("LIMIT ?");
 
         try (Connection c = ConnectionManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql.toString())) {
@@ -320,6 +370,59 @@ public class CrimeReportDao {
             }
         }
         return offenseTypes;
+    }
+
+    public Map<String, List<String>> getOffenseTypesByReports(List<String> reportNumbers) throws SQLException {
+        Map<String, List<String>> out = new HashMap<>();
+        if (reportNumbers == null || reportNumbers.isEmpty()) {
+            return out;
+        }
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        for (String reportNumber : reportNumbers) {
+            if (reportNumber != null && !reportNumber.isBlank()) {
+                unique.add(reportNumber);
+                out.put(reportNumber, new ArrayList<>());
+            }
+        }
+        if (unique.isEmpty()) {
+            return out;
+        }
+
+        StringBuilder sql = new StringBuilder(
+            "SELECT ro.report_number, ot.offense_parent_group " +
+            "FROM report_offenses ro " +
+            "JOIN offense_types ot ON ro.offense_code = ot.offense_code " +
+            "WHERE ro.report_number IN (");
+        for (int i = 0; i < unique.size(); i++) {
+            if (i > 0) sql.append(',');
+            sql.append('?');
+        }
+        sql.append(") AND ot.offense_parent_group IS NOT NULL " +
+            "AND ot.offense_parent_group != '' " +
+            "AND ot.offense_parent_group != '-' " +
+            "ORDER BY ro.report_number, ot.offense_parent_group");
+
+        try (Connection c = ConnectionManager.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql.toString())) {
+            int idx = 1;
+            for (String reportNumber : unique) {
+                ps.setString(idx++, reportNumber);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String reportNumber = rs.getString("report_number");
+                    String type = rs.getString("offense_parent_group");
+                    if (type == null || type.trim().isEmpty() || "-".equals(type.trim())) {
+                        continue;
+                    }
+                    List<String> types = out.computeIfAbsent(reportNumber, key -> new ArrayList<>());
+                    if (!types.contains(type.trim())) {
+                        types.add(type.trim());
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /**

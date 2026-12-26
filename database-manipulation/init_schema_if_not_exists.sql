@@ -111,6 +111,22 @@ CREATE TABLE IF NOT EXISTS street_segments (
         ON UPDATE CASCADE ON DELETE SET NULL
 );
 
+-- Create street_segment_risk table if not exists
+CREATE TABLE IF NOT EXISTS street_segment_risk (
+    unitid VARCHAR(50) PRIMARY KEY,
+    cluster_id INT NOT NULL,
+    risk_label VARCHAR(10) NOT NULL,
+    risk_score DOUBLE NOT NULL,
+    incident_density DOUBLE,
+    night_fraction DOUBLE,
+    last_90d_incidents INT,
+    model_version VARCHAR(20),
+    override_reason VARCHAR(255),
+    updated_at DATETIME NOT NULL,
+    FOREIGN KEY (unitid) REFERENCES street_segments(unitid)
+        ON UPDATE CASCADE ON DELETE CASCADE
+);
+
 -- Create users table if not exists
 CREATE TABLE IF NOT EXISTS users (
     user_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -132,5 +148,25 @@ CREATE TABLE IF NOT EXISTS user_alerts (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(user_id)
         ON UPDATE CASCADE ON DELETE CASCADE
+);
+
+-- Safe-arrival trip sessions and SOS events
+CREATE TABLE IF NOT EXISTS trip_sessions (
+    trip_id VARCHAR(36) PRIMARY KEY,
+    share_token VARCHAR(64) NOT NULL UNIQUE,
+    user_id INT,
+    origin_lat DOUBLE NOT NULL,
+    origin_lon DOUBLE NOT NULL,
+    dest_lat DOUBLE NOT NULL,
+    dest_lon DOUBLE NOT NULL,
+    last_lat DOUBLE,
+    last_lon DOUBLE,
+    contact_label VARCHAR(120),
+    expected_arrival_at DATETIME NOT NULL,
+    status VARCHAR(20) NOT NULL,
+    sos_triggered_at DATETIME,
+    sos_note VARCHAR(500),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 

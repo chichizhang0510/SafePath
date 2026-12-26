@@ -3,6 +3,8 @@ package com.safepathjdbc.service;
 import com.safepathjdbc.dao.StreetSegmentRiskDao;
 import com.safepathjdbc.dto.StreetSegmentRiskDto;
 import com.safepathjdbc.model.StreetSegmentRisk;
+import com.safepathjdbc.util.CoordinateConverter;
+import com.safepathjdbc.util.InputValidator;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -24,6 +26,12 @@ public class SafetyRecommendationServiceJdbc {
     public List<StreetSegmentRiskDto> getRisksByBoundingBox(double west, double south, double east, double north) throws SQLException {
         if (east < west || north < south) {
             throw new IllegalArgumentException("Invalid bounding box");
+        }
+        boolean wgs84 = CoordinateConverter.looksLikeWgs84(west, south)
+            && CoordinateConverter.looksLikeWgs84(east, north);
+        if (wgs84 && (!InputValidator.isValidLongitude(west) || !InputValidator.isValidLongitude(east)
+                || !InputValidator.isValidLatitude(south) || !InputValidator.isValidLatitude(north))) {
+            throw new IllegalArgumentException("Bounding box coordinates are out of range");
         }
         List<StreetSegmentRisk> list = dao.findWithinBounds(west, south, east, north);
         List<StreetSegmentRiskDto> out = new ArrayList<>();

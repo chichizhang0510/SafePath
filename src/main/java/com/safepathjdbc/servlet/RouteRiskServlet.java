@@ -1,10 +1,11 @@
 package com.safepathjdbc.servlet;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.safepathjdbc.dto.GoogleRouteRequest;
 import com.safepathjdbc.dto.RouteRiskResponse;
 import com.safepathjdbc.service.RouteRiskServiceJdbc;
+import com.safepathjdbc.util.ApiErrors;
+import com.safepathjdbc.util.InputValidator;
+import com.safepathjdbc.util.JsonSupport;
 
 import jakarta.servlet.ServletException;
 import jakarta.servlet.annotation.WebServlet;
@@ -18,17 +19,13 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 
 /**
- * JDBC version of route risk analysis API:
- *
- *  POST /route-risk
- *  Body: GoogleRouteRequest(JSON)
- *  Response: RouteRiskResponse(JSON)
+ * POST /route-risk
+ * POST /api/routes/risk  (alias)
  */
-@WebServlet(urlPatterns = "/route-risk")
+@WebServlet(urlPatterns = {"/route-risk", "/api/routes/risk"})
 public class RouteRiskServlet extends HttpServlet {
 
     private final RouteRiskServiceJdbc service = new RouteRiskServiceJdbc();
-    private final Gson gson = new GsonBuilder().create();
 
     @Override
     protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
@@ -37,26 +34,44 @@ public class RouteRiskServlet extends HttpServlet {
         try (BufferedReader reader = new BufferedReader(
             new InputStreamReader(req.getInputStream(), StandardCharsets.UTF_8))) {
 
-            GoogleRouteRequest request = gson.fromJson(reader, GoogleRouteRequest.class);
+            String body = readBody(reader);
+            GoogleRouteRequest request;
+            try {
+                request = JsonSupport.gson().fromJson(body, GoogleRouteRequest.class);
+            } catch (Exception e) {
+                ApiErrors.badRequest(resp, "Invalid request body");
+                return;
+            }
             if (request == null || request.getRoutes() == null) {
-                resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-                resp.getWriter().write("{\"error\":\"Invalid request body\"}");
+                ApiErrors.badRequest(resp, "Invalid request body");
+                return;
+            }
+            if (request.getRoutes().size() > InputValidator.MAX_ROUTE_COUNT) {
+                ApiErrors.badRequest(resp, "Too many routes");
                 return;
             }
 
             RouteRiskResponse result = service.analyzeRoutes(request);
-            String json = gson.toJson(result);
-            resp.getWriter().write(json);
+            resp.getWriter().write(JsonSupport.gson().toJson(result));
+        } catch (IllegalArgumentException e) {
+            ApiErrors.badRequest(resp, e.getMessage());
         } catch (SQLException e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"Database error: " + e.getMessage() + "\"}");
+            ApiErrors.serverError(resp, "Unable to score routes", e);
         } catch (Exception e) {
-            e.printStackTrace();
-            resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"Server error: " + e.getMessage() + "\"}");
+            ApiErrors.serverError(resp, "Unable to score routes", e);
         }
     }
+
+    private static String readBody(BufferedReader reader) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        char[] buf = new char[4096];
+        int n;
+        while ((n = reader.read(buf)) >= 0) {
+            sb.append(buf, 0, n);
+            if (sb.length() > InputValidator.MAX_BODY_CHARS) {
+                throw new IllegalArgumentException("Request body too large");
+            }
+        }
+        return sb.toString();
+    }
 }
-
-

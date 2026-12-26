@@ -1,5 +1,7 @@
 package com.safepathjdbc.model;
 
+import java.time.LocalDateTime;
+
 /**
  * Segment risk model used by JDBC services.
  * Contains both risk fields and basic street location info for map display.
@@ -10,17 +12,19 @@ public class StreetSegmentRisk {
     private Double riskScore;
     private String riskLabel;
 
-    // optional fields for richer DTO
     private Integer clusterId;
     private Double incidentDensity;
     private Double nightFraction;
     private Integer last90dIncidents;
     private String modelVersion;
     private String overrideReason;
+    private LocalDateTime updatedAt;
 
     private String streetName;
     private Double latitude;
     private Double longitude;
+    private Double statePlaneX;
+    private Double statePlaneY;
 
     public String getUnitid() {
         return unitid;
@@ -94,6 +98,14 @@ public class StreetSegmentRisk {
         this.overrideReason = overrideReason;
     }
 
+    public LocalDateTime getUpdatedAt() {
+        return updatedAt;
+    }
+
+    public void setUpdatedAt(LocalDateTime updatedAt) {
+        this.updatedAt = updatedAt;
+    }
+
     public String getStreetName() {
         return streetName;
     }
@@ -117,5 +129,20 @@ public class StreetSegmentRisk {
     public void setLongitude(Double longitude) {
         this.longitude = longitude;
     }
-}
 
+    public Double getStatePlaneX() {
+        return statePlaneX;
+    }
+
+    public void setStatePlaneX(Double statePlaneX) {
+        this.statePlaneX = statePlaneX;
+    }
+
+    public Double getStatePlaneY() {
+        return statePlaneY;
+    }
+
+    public void setStatePlaneY(Double statePlaneY) {
+        this.statePlaneY = statePlaneY;
+    }
+}

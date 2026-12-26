@@ -7,7 +7,7 @@ taglib prefix="c" uri="http://java.sun.com/jsp/jstl/core" %>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SafePath - Home</title>
-    <link rel="stylesheet" href="style.css?v=20.0" />
+    <link rel="stylesheet" href="style.css?v=21.0" />
     <meta
       http-equiv="Cache-Control"
       content="no-cache, no-store, must-revalidate"
@@ -68,16 +68,44 @@ taglib prefix="c" uri="http://java.sun.com/jsp/jstl/core" %>
           class="search-destination"
           placeholder="where you want to go ......"
         />
+        <div id="route-mode-tabs" class="route-mode-tabs" hidden role="tablist" aria-label="Route ranking">
+          <button type="button" class="route-mode-tab" data-mode="fastest" role="tab" aria-selected="false">Fastest</button>
+          <button type="button" class="route-mode-tab active" data-mode="safest" role="tab" aria-selected="true">Safest</button>
+          <button type="button" class="route-mode-tab" data-mode="balanced" role="tab" aria-selected="false">Balanced</button>
+        </div>
         <div id="route-details" class="route-details"></div>
 
-        <!-- Alert items -->
-        <div class="alert-list">
-          <div class="alert-item">Alert event</div>
-          <div class="alert-item">Alert event</div>
-          <div class="alert-item">Alert event</div>
-          <div class="alert-item">Alert event</div>
-          <div class="alert-item">Alert event</div>
-        </div>
+        <section id="safe-arrival-panel" class="safe-arrival-panel" aria-labelledby="safe-arrival-title">
+          <div class="safe-arrival-header">
+            <h3 id="safe-arrival-title">Safe Arrival</h3>
+            <span id="safe-arrival-status" class="safe-arrival-status">No active trip</span>
+          </div>
+          <p id="safe-arrival-eta" class="safe-arrival-eta">Plan a route to start Safe Arrival.</p>
+          <label class="safe-arrival-label" for="safe-arrival-contact">Trusted contact</label>
+          <input
+            type="text"
+            id="safe-arrival-contact"
+            class="safe-arrival-contact"
+            maxlength="120"
+            placeholder="Name or label"
+          />
+          <div class="safe-arrival-timer-row">
+            <span class="safe-arrival-timer-label">Elapsed</span>
+            <span id="safe-arrival-timer" class="safe-arrival-timer">00:00</span>
+          </div>
+          <div class="safe-arrival-share-row">
+            <span id="safe-arrival-share" class="safe-arrival-share"></span>
+            <button type="button" id="safe-arrival-copy" class="safe-arrival-btn secondary" disabled>Copy link</button>
+          </div>
+          <div class="safe-arrival-actions">
+            <button type="button" id="safe-arrival-start" class="safe-arrival-btn primary" disabled>Start trip</button>
+            <button type="button" id="safe-arrival-checkin" class="safe-arrival-btn secondary" disabled>Check in</button>
+            <button type="button" id="safe-arrival-sos" class="safe-arrival-btn danger" disabled>SOS</button>
+          </div>
+          <p id="safe-arrival-message" class="safe-arrival-message"></p>
+        </section>
+
+        <div class="alert-list"></div>
       </div>
 
       <!-- Right side map -->
@@ -170,11 +198,11 @@ taglib prefix="c" uri="http://java.sun.com/jsp/jstl/core" %>
   <!-- Load map.js, crime.js and etl.js with version number to force refresh -->
   <script
     type="module"
-    src="${pageContext.request.contextPath}/js/map.js?v=19.0"
+    src="${pageContext.request.contextPath}/js/map.js?v=20.0"
   ></script>
   <script
     type="module"
-    src="${pageContext.request.contextPath}/js/crime.js?v=19.0"
+    src="${pageContext.request.contextPath}/js/crime.js?v=20.0"
   ></script>
   <script
     type="module"

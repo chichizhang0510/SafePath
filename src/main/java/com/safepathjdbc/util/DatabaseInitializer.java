@@ -107,9 +107,10 @@ public class DatabaseInitializer {
                         throw new SQLException("Table creation verification failed. Users table is not accessible.", e);
                     }
                 } else {
-                    System.out.println("DatabaseInitializer: Database tables already exist. Skipping initialization.");
+                    System.out.println("DatabaseInitializer: Database tables already exist. Ensuring supplemental tables.");
                 }
-                
+
+                ensureSupplementalSchema(conn);
                 initialized = true;
             } catch (Exception e) {
                 System.err.println("DatabaseInitializer: Error initializing database: " + e.getMessage());
@@ -120,6 +121,61 @@ public class DatabaseInitializer {
         }
     }
     
+    private static void ensureSupplementalSchema(Connection conn) throws SQLException {
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute(
+                "CREATE TABLE IF NOT EXISTS street_segment_risk (" +
+                "unitid VARCHAR(50) PRIMARY KEY, " +
+                "cluster_id INT NOT NULL, " +
+                "risk_label VARCHAR(10) NOT NULL, " +
+                "risk_score DOUBLE NOT NULL, " +
+                "incident_density DOUBLE, " +
+                "night_fraction DOUBLE, " +
+                "last_90d_incidents INT, " +
+                "model_version VARCHAR(20), " +
+                "override_reason VARCHAR(255), " +
+                "updated_at DATETIME NOT NULL, " +
+                "FOREIGN KEY (unitid) REFERENCES street_segments(unitid) " +
+                "ON UPDATE CASCADE ON DELETE CASCADE)"
+            );
+        } catch (SQLException e) {
+            // street_segments may not exist yet on a partial schema; ignore and continue
+            System.err.println("DatabaseInitializer: street_segment_risk ensure skipped: " + e.getMessage());
+        }
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute(
+                "CREATE TABLE IF NOT EXISTS trip_sessions (" +
+                "trip_id VARCHAR(36) PRIMARY KEY, " +
+                "share_token VARCHAR(64) NOT NULL UNIQUE, " +
+                "user_id INT, " +
+                "origin_lat DOUBLE NOT NULL, " +
+                "origin_lon DOUBLE NOT NULL, " +
+                "dest_lat DOUBLE NOT NULL, " +
+                "dest_lon DOUBLE NOT NULL, " +
+                "last_lat DOUBLE, " +
+                "last_lon DOUBLE, " +
+                "contact_label VARCHAR(120), " +
+                "expected_arrival_at DATETIME NOT NULL, " +
+                "status VARCHAR(20) NOT NULL, " +
+                "sos_triggered_at DATETIME, " +
+                "sos_note VARCHAR(500), " +
+                "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, " +
+                "updated_at DATETIME DEFAULT CURRENT_TIMESTAMP)"
+            );
+        }
+        createIndexQuietly(conn, "street_segments", "idx_street_segments_mid", "gis_mid_x, gis_mid_y");
+        createIndexQuietly(conn, "crime_reports", "idx_crime_reports_geo", "blurred_latitude, blurred_longitude");
+        createIndexQuietly(conn, "crime_reports", "idx_crime_reports_datetime", "report_datetime");
+    }
+
+    private static void createIndexQuietly(Connection conn, String table, String indexName, String columns) {
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE INDEX " + indexName + " ON " + table + " (" + columns + ")");
+        } catch (SQLException ignored) {
+            // Index already exists or table is missing.
+        }
+    }
+
     private static void createUsersTableDirectly(Connection conn) throws SQLException {
         try (Statement stmt = conn.createStatement()) {
             // Create users table

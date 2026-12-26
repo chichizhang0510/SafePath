@@ -74,7 +74,7 @@ public class SafetyRecommendationServlet extends HttpServlet {
 
             req.getRequestDispatcher("/WEB-INF/jsp/safety.jsp").forward(req, resp);
         } catch (SQLException e) {
-            throw new ServletException(e);
+            throw new ServletException("Unable to load safety recommendations");
         }
     }
 
@@ -87,20 +87,12 @@ public class SafetyRecommendationServlet extends HttpServlet {
 
     private static String buildRecommendation(List<CrimeReport> reports, List<Map.Entry<String, Long>> topNeighborhoods) {
         if (reports == null || reports.isEmpty()) {
-            return "No recent incidents in the selected area and time window. This area appears low risk.";
+            return "No recent reports in the selected area and time window. Missing reports are not evidence that the area is safe.";
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("Found ").append(reports.size()).append(" incidents nearby. ");
-        if (!topNeighborhoods.isEmpty()) {
-            sb.append("Higher activity in: ");
-            for (int i = 0; i < topNeighborhoods.size(); i++) {
-                Map.Entry<String, Long> e = topNeighborhoods.get(i);
-                if (i > 0) sb.append(", ");
-                sb.append(e.getKey()).append(" (").append(e.getValue()).append(")");
-            }
-            sb.append(". ");
-        }
-        sb.append("Recommendation: avoid peak areas above, prefer routes along better-lit main roads, and consider widening distance from hotspots by 1-2 blocks.");
+        sb.append("Found ").append(reports.size()).append(" reported incidents nearby in the selected window. ");
+        sb.append("Counts describe reported activity on nearby streets, not a judgment about any neighborhood. ");
+        sb.append("Compare route options, share your trip, and check in when you arrive.");
         return sb.toString();
     }
 }

@@ -22,10 +22,13 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 @WebServlet(urlPatterns = "/etl/*")
-@MultipartConfig
+@MultipartConfig(maxFileSize = 25_000_000, maxRequestSize = 26_000_000, fileSizeThreshold = 1_000_000)
 public class EtlServlet extends HttpServlet {
+    private static final Logger LOG = Logger.getLogger(EtlServlet.class.getName());
 
     private final RealTimeEtlProcessor realTimeProcessor = new RealTimeEtlProcessor();
     private final SpdCrimeEtlProcessor spdCrimeProcessor = new SpdCrimeEtlProcessor();
@@ -103,9 +106,9 @@ public class EtlServlet extends HttpServlet {
             resp.getWriter().write(json.toString());
 
         } catch (Exception e) {
-            e.printStackTrace();
+            LOG.log(Level.SEVERE, "Unable to process SPD crime upload", e);
             resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"" + escapeJson(e.getMessage()) + "\"}");
+            resp.getWriter().write("{\"error\":\"Unable to process SPD crime upload\"}");
         }
     }
 
@@ -157,9 +160,9 @@ public class EtlServlet extends HttpServlet {
             resp.getWriter().write(json.toString());
 
         } catch (Exception e) {
-            e.printStackTrace();
+            LOG.log(Level.SEVERE, "Unable to process realtime upload", e);
             resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"" + escapeJson(e.getMessage()) + "\"}");
+            resp.getWriter().write("{\"error\":\"Unable to process realtime upload\"}");
         }
     }
 
@@ -248,9 +251,9 @@ public class EtlServlet extends HttpServlet {
             resp.getWriter().write(json.toString());
 
         } catch (Exception e) {
-            e.printStackTrace();
+            LOG.log(Level.SEVERE, "Unable to process street segment upload", e);
             resp.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-            resp.getWriter().write("{\"error\":\"" + escapeJson(e.getMessage()) + "\"}");
+            resp.getWriter().write("{\"error\":\"Unable to process street segment upload\"}");
         }
     }
 
